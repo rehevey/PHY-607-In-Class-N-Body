@@ -10,18 +10,19 @@ import time
 
 
 
-mass_ball = 200     # Mass of the ball (big particle)
-mass_particle = 1       # Mass of small particles
+mass_ball = 200             # Mass of the ball (big particle)
+mass_particle = 1           # Mass of small particles
 
-radious_ball = 5       # Radious of the ball
-radious_particles = 0.5     # Radious of the small particles
+radius_ball = 5            # Radius of the ball
+radius_particles = 0.5     # Radius of the small particles
 
 N_particles = 10**4
 
-initial_V_x_ball = 0.   # Please change here I just put a number
-Initial_V_y_ball = 0.   # Please change here I just put a number
-
 gravity_const = 9.8
+
+k = 1
+T = 1
+
 """
 Note (From Javad): our plan sweeps g = 0.006, 0.0125, 0.025 and 0.05 (simulation units,
 where kT = 1 and m = 1). With 9.8 the ball would fall at about 16, far faster than
@@ -29,6 +30,58 @@ the gas particles (typical speed about 1), and reach the floor within about 10 t
 units, so there would be no slow, steady fall to measure the drag on.
 """
 
+
+# Initial states
+
+rng = np.random.default_rng(seed=42)        # random number generator
+box_width = 100                             # size of box
+box_height = 200                            # size of box
+
+
+
+
+n = N_particles / (box_width * box_height)
+contact_distance = radius_ball + radius_particles
+gamma = np.sqrt(2 * np.pi) * mass_particle * n * 2 * (radius_ball + radius_particles) * np.sqrt(k * T / mass_particle)
+tau = mass_ball / gamma
+
+predicted_terminal_speed = mass_ball * gravity_const / gamma
+
+box = (0.0, box_width, 0.0, box_height)     # (x_min, x_max, y_min, y_max), used by Handle_collisions and Stop_check
+
+
+def init_system(rng, N_particles, box_width, box_height):
+    """Initial state, from section 3 of the pseudocode.
+
+    Returns particle_pos, particle_vel (N_particles x 2), ball_pos, ball_vel (2 numbers each).
+    """
+    r = radius_particles
+
+    # Starting position: horizontally centered, 10 units from the top of the box
+    ball_pos = np.array([box_width / 2, box_height - 10 - radius_ball], dtype=float)
+    # Start at rest
+    ball_vel = np.zeros(2)
+
+    # Random gas positions inside the box, at least one radius r from every wall
+    # (so no particle starts overlapping a wall).
+    particle_pos = np.empty((N_particles, 2))
+    todo = np.arange(N_particles)               # particles that still need a position
+    while todo.size > 0:
+        particle_pos[todo, 0] = rng.uniform(r, box_width - r, todo.size)
+        particle_pos[todo, 1] = rng.uniform(r, box_height - r, todo.size)
+
+        # Any particle that landed overlapping the ball gets a new position next time round.
+        d2 = ((particle_pos[todo] - ball_pos) ** 2).sum(axis=1)
+        todo = todo[d2 < contact_distance ** 2]
+
+    # Velocities: each component normal with standard deviation sqrt(kT/m).
+    particle_vel = rng.normal(0.0, np.sqrt(k * T / mass_particle), size=(N_particles, 2))
+
+    # Remove any overall drift: average over the particles (axis=0) gives (mean vx, mean vy).
+    v_mean = particle_vel.mean(axis=0)
+    particle_vel -= v_mean
+
+    return particle_pos, particle_vel, ball_pos, ball_vel
 
 # Energy Function
 
@@ -123,7 +176,7 @@ def Find_ball_hits(particle_pos, ball_pos, contact):
     """Find the particles that are inside the ball, deepest first.
 
     A particle touches the ball when their centres are closer than
-    contact = radious_ball + radious_particles.
+    contact = radius_ball + radius_particles.
     Returns an array of particle numbers. Usually it is empty or holds one
     particle, because dt is chosen to give about 0.06 ball hits per step.
     """
@@ -196,8 +249,8 @@ def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, count
     """
     # The masses and radii are read here, from the variables at the top of the file,
     # so a run with a different ball size or mass picks up the new values.
-    m, M, r = mass_particle, mass_ball, radious_particles
-    contact = radious_ball + radious_particles     # centres closer than this = touching
+    m, M, r = mass_particle, mass_ball, radius_particles
+    contact = radius_ball + radius_particles     # centres closer than this = touching
 
     # 1. Particles against the walls 
     for wall, ids in Find_wall_hits(particle_pos, box, r).items():
@@ -260,8 +313,8 @@ def Check_geometry(particle_pos, ball_pos, box, tol=1e-9):
     A NaN position counts as outside the box.
     Returns (number inside the ball, number outside the box).
     """
-    r = radious_particles
-    contact = radious_ball + radious_particles
+    r = radius_particles
+    contact = radius_ball + radius_particles
     x_min, x_max, y_min, y_max = box
     x = particle_pos[:, 0]
     y = particle_pos[:, 1]
@@ -303,7 +356,7 @@ def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=10.0, wall_gap=5.0):
     Returns (stop, reason): stop is True or False, and reason is "not finite",
     "floor", "side wall", "top wall", "time limit", or "" when the run goes on.
     """
-    R = radious_ball
+    R = radius_ball
 
     # 1. Broken run: a NaN or infinite position or velocity. Checked first because
     #    any comparison with NaN is False, so the checks below would never notice
