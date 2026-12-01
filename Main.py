@@ -334,16 +334,18 @@ def Check_geometry(particle_pos, ball_pos, box, tol=1e-9):
 # Stopping function (Javad) 
 # This is basically the termination function
 
+"""
 # The normal end is just before the ball reaches the floor: the drag measurement
-# needs the steady fall above the floor, nothing after hitting the floor is drag
-# data, and we have no collision rule for the ball hitting a wall.
+needs the steady fall above the floor, nothing after hitting the floor is drag
+data, and we have no collision rule for the ball hitting a wall.
 
 # In the main loop, at the end of every step:
-#     stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end)
-#     if stop:
-#         break
-# Save `reason` with the run. "floor" is the normal end. "time limit" means t_end
-# was too short. "not finite" means something broke, so throw that run away.
+     stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end)
+     if stop:
+         break
+ Save `reason` with the run. "floor" is the normal end. "time limit" means t_end
+ was too short. "not finite" means something broke, so throw that run away.
+"""
 
 def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=10.0, wall_gap=5.0):
     """Decide whether the run should stop after this step.
