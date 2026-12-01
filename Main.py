@@ -16,6 +16,7 @@ radious_particles = 0.5     # Radious of the small particles
 N_particles = 10**4
 
 initial_V_x_ball = 0.   # Please change here I just put a number
+
 Initial_V_y_ball = 0.   # Please change here I just put a number
 
 gravity_const = 9.8
@@ -63,8 +64,10 @@ def Reflect_off_wall(particle_pos, particle_vel, ids, wall, box, r):
     # Change particle_pos and particle_vel directly; return nothing.
     x_min, x_max, y_min, y_max = box
 
+    """
     # Which coordinate this wall stops (0 = x, 1 = y), and the line where a
-    # particle's centre touches the wall (one radius r in from the wall).
+    particle's centre touches the wall (one radius r in from the wall).
+    """
     if wall == "left":
         axis, line = 0, x_min + r
     elif wall == "right":
@@ -75,13 +78,17 @@ def Reflect_off_wall(particle_pos, particle_vel, ids, wall, box, r):
         axis, line = 1, y_max - r
     else:
         raise ValueError("unknown wall: " + str(wall))
-
+    
+    """
     # Mirror the position: a particle that went a distance d past the line
-    # ends up the same distance d back inside it.
+    ends up the same distance d back inside it.
+    """
     particle_pos[ids, axis] = 2 * line - particle_pos[ids, axis]
 
+    """
     # Flip the velocity component that points into the wall. The other component
-    # doesn't change, so the speed stays the same (an elastic bounce).
+    doesn't change, so the speed stays the same (an elastic bounce).
+    """
     particle_vel[ids, axis] = -particle_vel[ids, axis]
 
 
@@ -178,10 +185,12 @@ def Find_ball_hits(particle_pos, ball_pos, contact):
     dy = particle_pos[:, 1] - ball_pos[1]
     dist2 = dx * dx + dy * dy
 
-    inside = np.flatnonzero(dist2 < contact * contact)
 
+    inside = np.flatnonzero(dist2 < contact * contact)
+    """
     # The particle furthest inside goes first (the pseudocode's rule). The order
-    # only matters in the rare steps where two particles hit the ball at once.
+    only matters in the rare steps where two particles hit the ball at once.
+    """
     return inside[np.argsort(dist2[inside], kind="stable")]
 
 
