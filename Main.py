@@ -7,9 +7,6 @@ import matplotlib.pyplot as plt
 import time
 
 
-
-
-
 mass_ball = 200     # Mass of the ball (big particle)
 mass_particle = 1       # Mass of small particles
 
@@ -19,6 +16,7 @@ radious_particles = 0.5     # Radious of the small particles
 N_particles = 10**4
 
 initial_V_x_ball = 0.   # Please change here I just put a number
+
 Initial_V_y_ball = 0.   # Please change here I just put a number
 
 gravity_const = 9.8
@@ -57,13 +55,42 @@ def Update_velocity(v_x0, v_y0):
 
 
 # Collision resolution (Position/Velocity update)
-# Handle_collisions (in Find collisions, below) calls these two functions,
-"""
+# Handle_collisions (in Find collisions, below) calls these two functions.
+
 def Reflect_off_wall(particle_pos, particle_vel, ids, wall, box, r):
     # ids  = the particles that crossed this wall
     # wall = "left", "right", "bottom" or "top"
     # Mirror each one back inside the wall and flip its velocity component into the wall.
     # Change particle_pos and particle_vel directly; return nothing.
+    x_min, x_max, y_min, y_max = box
+
+    """
+    # Which coordinate this wall stops (0 = x, 1 = y), and the line where a
+    particle's centre touches the wall (one radius r in from the wall).
+    """
+    if wall == "left":
+        axis, line = 0, x_min + r
+    elif wall == "right":
+        axis, line = 0, x_max - r
+    elif wall == "bottom":
+        axis, line = 1, y_min + r
+    elif wall == "top":
+        axis, line = 1, y_max - r
+    else:
+        raise ValueError("unknown wall: " + str(wall))
+    
+    """
+    # Mirror the position: a particle that went a distance d past the line
+    ends up the same distance d back inside it.
+    """
+    particle_pos[ids, axis] = 2 * line - particle_pos[ids, axis]
+
+    """
+    # Flip the velocity component that points into the wall. The other component
+    doesn't change, so the speed stays the same (an elastic bounce).
+    """
+    particle_vel[ids, axis] = -particle_vel[ids, axis]
+
 
 def Resolve_ball_hit(i, particle_pos, particle_vel, ball_pos, ball_vel, m, M, contact):
     # i = one particle inside the ball (centres closer than contact = R + r)
@@ -72,7 +99,32 @@ def Resolve_ball_hit(i, particle_pos, particle_vel, ball_pos, ball_vel, m, M, co
     # Change particle_pos, particle_vel and ball_vel directly (never ball_pos),
     # and return dV, the change in the ball's velocity (zeros if it was moving away).
 
-"""
+    # n = unit vector from the ball's centre to the particle's centre
+    sep = particle_pos[i] - ball_pos
+    d = np.sqrt(sep @ sep)            # distance between the centres (less than contact)
+    n = sep / d
+
+    # The particle's velocity as seen from the ball, and its part along n.
+    # A negative v_n means the particle is moving toward the ball.
+    v_rel = particle_vel[i] - ball_vel
+    v_n = v_rel @ n
+
+    dV = np.zeros(2)
+    if v_n < 0:
+        # Elastic collision rule (overview tab). Only the parts along n change:
+        #   particle:  dv = -(2M / (m + M)) * v_n * n   (bounces away from the ball)
+        #   ball:      dV = +(2m / (m + M)) * v_n * n   (pushed away from the particle)
+        # Momentum m*dv + M*dV = 0 and kinetic energy are both unchanged.
+        particle_vel[i] -= (2 * M / (m + M)) * v_n * n
+        dV = (2 * m / (m + M)) * v_n * n
+        ball_vel += dV                # "+=" changes ball_vel itself, as Handle_collisions needs
+
+    # Move the particle back outside the ball. It was (contact - d) inside the
+    # surface, so put it the same distance outside, plus a tiny bit so the same
+    # hit can't be found again next step.
+    particle_pos[i] = ball_pos + (2 * contact - d + 1e-12) * n
+    return dV
+
 
 
 # Find collisions (Javad)
@@ -133,10 +185,12 @@ def Find_ball_hits(particle_pos, ball_pos, contact):
     dy = particle_pos[:, 1] - ball_pos[1]
     dist2 = dx * dx + dy * dy
 
-    inside = np.flatnonzero(dist2 < contact * contact)
 
+    inside = np.flatnonzero(dist2 < contact * contact)
+    """
     # The particle furthest inside goes first (the pseudocode's rule). The order
-    # only matters in the rare steps where two particles hit the ball at once.
+    only matters in the rare steps where two particles hit the ball at once.
+    """
     return inside[np.argsort(dist2[inside], kind="stable")]
 
 
@@ -277,18 +331,21 @@ def Check_geometry(particle_pos, ball_pos, box, tol=1e-9):
     return int(inside_ball), int(outside_box)
 
 
-# Stopping function (Javad)
+# Stopping function (Javad) 
+# This is basically the termination function
 
+"""
 # The normal end is just before the ball reaches the floor: the drag measurement
-# needs the steady fall above the floor, nothing after hitting the floor is drag
-# data, and we have no collision rule for the ball hitting a wall.
+needs the steady fall above the floor, nothing after hitting the floor is drag
+data, and we have no collision rule for the ball hitting a wall.
 
 # In the main loop, at the end of every step:
-#     stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end)
-#     if stop:
-#         break
-# Save `reason` with the run. "floor" is the normal end. "time limit" means t_end
-# was too short. "not finite" means something broke, so throw that run away.
+     stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end)
+     if stop:
+         break
+ Save `reason` with the run. "floor" is the normal end. "time limit" means t_end
+ was too short. "not finite" means something broke, so throw that run away.
+"""
 
 def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=10.0, wall_gap=5.0):
     """Decide whether the run should stop after this step.
