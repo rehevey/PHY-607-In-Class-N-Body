@@ -391,6 +391,85 @@ def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=10.0, wall_gap=5.0):
     return False, ""
 
 
+def Compute_time_step(box, g=gravity_const, kT=1.0, overlap_frac=0.01,
+                      hits_per_step=0.1, gravity_frac=0.01, verbose=True):
+    """Choose the time step dt for a run.
+
+    box            (x_min, x_max, y_min, y_max)
+    g              gravity for this run (simulation units)
+    kT             gas temperature (1 in our units, so the thermal speed is 1)
+    overlap_frac   largest move per step, as a fraction of the contact radius
+    hits_per_step  largest expected number of ball hits per step
+    gravity_frac   largest change in ball speed per step from gravity, as a
+                   fraction of the thermal speed
+
+    Returns (dt, info): info is a dictionary with the numbers behind the choice.
+    """
+    m, M = mass_particle, mass_ball
+    R, r = radious_ball, radious_particles
+    contact = R + r                      # centres closer than this = a hit
+    x_min, x_max, y_min, y_max = box
+
+    # Number density: particles per unit area that their centres can reach.
+    area = (x_max - x_min - 2 * r) * (y_max - y_min - 2 * r)
+    n = N_particles / area
+    v_th = np.sqrt(kT / m)               # thermal speed (spread of one velocity component)
+
+    # Fastest particle we expect to see. In 2D the chance that one particle is faster
+    # than v is exp(-v^2 / (2 v_th^2)); pick v so that only 0.01 particles out of N are.
+    v_max = v_th * np.sqrt(2 * np.log(100 * N_particles))
+
+    # Expected terminal speed of the ball, from the linear drag F = gamma * V.
+    # Note: the gas particles have a radius, so the ball's effective width is
+    # 2 * (R + r), not 2R.
+    gamma = np.sqrt(2 * np.pi) * m * n * (2 * contact) * v_th
+    V_term = M * g / gamma
+
+    # 1. Overlap limit
+    dt_overlap = overlap_frac * contact / (v_max + V_term)
+
+    # 2. Hit-rate limit. A ball at rest is hit sqrt(2 pi) * n * contact * v_th times per
+    #    unit time; a moving ball sweeps up about 2 * n * contact * V more. Adding the two
+    #    slightly overestimates the rate, which is the safe side.
+    hit_rate = n * contact * (np.sqrt(2 * np.pi) * v_th + 2 * V_term)
+    dt_hits = hits_per_step / hit_rate
+
+    # 3. Gravity limit (no limit if g = 0)
+    dt_gravity = gravity_frac * v_th / g if g > 0 else np.inf
+
+    dt_raw = min(dt_overlap, dt_hits, dt_gravity)
+
+    # Round down to 1, 2 or 5 times a power of 10.
+    power = 10.0 ** np.floor(np.log10(dt_raw))
+    dt = max(s for s in (1, 2, 5) if s * power <= dt_raw * (1 + 1e-12)) * power
+
+    info = {
+        "n": n, "v_th": v_th, "v_max": v_max, "gamma": gamma, "V_term": V_term,
+        "hit_rate": hit_rate, "dt_overlap": dt_overlap, "dt_hits": dt_hits,
+        "dt_gravity": dt_gravity, "dt_raw": dt_raw, "dt": dt,
+        "hits_per_step": hit_rate * dt,
+        "multi_hit_fraction": (hit_rate * dt) ** 2 / 2,    # steps with 2+ hits
+        "relax_time": M / gamma,                           # tau, time to reach V_term
+    }
+
+    if verbose:
+        print("Time step")
+        print(f"  number density n      = {n:.4f}")
+        print(f"  gamma (linear drag)   = {gamma:.3f}")
+        print(f"  expected V_term       = {V_term:.4f}   (thermal speed {v_th:.2f})")
+        print(f"  relaxation time tau   = {M / gamma:.2f}")
+        print(f"  dt from overlap       = {dt_overlap:.3g}")
+        print(f"  dt from hit rate      = {dt_hits:.3g}")
+        print(f"  dt from gravity       = {dt_gravity:.3g}")
+        print(f"  dt chosen             = {dt:g}")
+        print(f"  ball hits per step    = {hit_rate * dt:.3f}"
+              f"   (steps with 2+ hits about {100 * (hit_rate * dt) ** 2 / 2:.2f}%)")
+        if V_term > v_th:
+            print("  WARNING: expected V_term is above the thermal speed, so the ball is "
+                  "not slow compared to the gas. Is g in simulation units?")
+
+    return dt, info
+
 # Add functions here
 
 """
