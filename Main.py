@@ -39,19 +39,18 @@ def Total_Energy():
 
 """
 
-# Update positions (use both for ball and particles if possible)
+def Advance_one_step(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt, g):
+    """Advance the gas and ball in place, then return this step's gas impulse on the ball.
 
-"""
-def Update_trajectories(x0, y0):
+    dt is the step duration and g is the magnitude of the downward acceleration.
+    The caller advances the simulation clock by dt.
+    """
+    particle_pos += particle_vel * dt
+    ball_pos += ball_vel * dt
+    ball_pos[1] -= 0.5 * g * dt**2
+    ball_vel[1] -= g * dt
 
-"""
-
-
-# Update velocities (use both for ball and particles if possible)
-"""
-def Update_velocity(v_x0, v_y0):
-
-"""
+    return Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, counter)
 
 
 # Collision resolution (Position/Velocity update)
@@ -142,8 +141,9 @@ def Resolve_ball_hit(i, particle_pos, particle_vel, ball_pos, ball_vel, m, M, co
 
 # In the main loop:
 #     counter = HitCounter()                     # once, before the loop
-#     ...each step, after moving everything:
-#     Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, counter)
+#     ...each step:
+#     Advance_one_step(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt, g)
+#     t += dt
 #     ...after saving each record (it reads counter.ball_hits, counter.wall_hits,
 #        counter.ball_impulse / record time, counter.total_ball_impulse):
 #     counter.reset_record()
