@@ -474,3 +474,202 @@ def
 
 
 """
+
+
+# ==============================================================================
+# Quantity computation
+# ==============================================================================
+# Nothing above this line was changed. This section only reads the variables at
+# the top of the file (mass_ball, mass_particle, N_particles) and the HitCounter
+# that Handle_collisions already fills in.
+#
+# During the run, once per record:
+#     impulse rate on the ball, KE of the gas, KE of the ball, PE of the ball,
+#     total energy, gas temperature (KE_gas / number of particles)
+# After the run:
+#     terminal speed V, drag force F, gamma_measured = slope of F against V
+#
+# Suggested use in the main loop (see the HitCounter notes above):
+#
+#     counter = HitCounter()
+#     rec = Recorder(y_ref=box[2])                 # PE measured up from the floor
+#     rec.save(t, particle_vel, ball_pos, ball_vel, g, counter)   # t = 0 record
+#     counter.reset_record()
+#     for step in range(n_steps):
+#         Advance_one_step(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt, g)
+#         t += dt
+#         if (step + 1) % steps_per_record == 0:
+#             rec.save(t, particle_vel, ball_pos, ball_vel, g, counter)
+#             counter.reset_record()
+#         stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end)
+#         if stop:
+#             break
+#     result = Derive_steady_state(rec, t_start=3 * info["relax_time"])  # info from Compute_time_step
+#     # repeat for each g, then:
+#     fit = Fit_gamma([r["V"] for r in results], [r["F"] for r in results])
+
+
+# ---- Energies and temperature -------------------------------------------------
+
+def Kinetic_energy_gas(particle_vel):
+    """KE of all the gas particles: sum of 1/2 m v^2."""
+    return 0.5 * mass_particle * float(np.sum(particle_vel * particle_vel))
+
+
+def Kinetic_energy_ball(ball_vel):
+    """KE of the ball: 1/2 M V^2."""
+    return 0.5 * mass_ball * float(ball_vel @ ball_vel)
+
+
+def Potential_energy_ball(ball_pos, g, y_ref=0.0):
+    """PE of the ball: M g (y - y_ref). y_ref is the height where PE = 0
+    (use the floor, box[2], if you want PE measured up from the floor)."""
+    return mass_ball * g * float(ball_pos[1] - y_ref)
+
+
+def Gas_temperature(ke_gas, n_particles=None):
+    """Gas temperature = KE_gas / number of particles.
+    In 2D each particle has 2 degrees of freedom with kT/2 each, so this is kT
+    (it should stay near 1 in our units)."""
+    if n_particles is None:
+        n_particles = N_particles
+    return ke_gas / n_particles
+
+
+def Total_energy_parts(particle_vel, ball_pos, ball_vel, g, y_ref=0.0):
+    """Returns (KE_gas, KE_ball, PE_ball, E_total, T_gas) for the current state."""
+    ke_gas = Kinetic_energy_gas(particle_vel)
+    ke_ball = Kinetic_energy_ball(ball_vel)
+    pe_ball = Potential_energy_ball(ball_pos, g, y_ref)
+    e_total = ke_gas + ke_ball + pe_ball
+    temp = Gas_temperature(ke_gas, len(particle_vel))
+    return ke_gas, ke_ball, pe_ball, e_total, temp
+
+
+# ---- Recording during the run ---------------------------------------------------
+
+class Recorder:
+    """Stores one row of quantities every time save() is called.
+
+    save() reads the HitCounter but does NOT reset it. Call counter.reset_record()
+    right after save(), as the notes in the collision section say.
+
+    The impulse rate is counter.ball_impulse / (time since the previous record),
+    i.e. the average force the gas gave the ball over that record (x and y).
+    total_ball_impulse (the running impulse J) is stored too, because the drag
+    measurement uses its change over the steady window.
+    """
+
+    FIELDS = ("t", "x", "y", "vx", "vy",
+              "ke_gas", "ke_ball", "pe_ball", "e_total", "temp",
+              "rate_x", "rate_y", "J_x", "J_y",
+              "ball_hits", "wall_hits")
+
+    def __init__(self, y_ref=0.0):
+        self.y_ref = y_ref
+        self.data = {k: [] for k in self.FIELDS}
+        self.last_t = None            # time of the previous record
+
+    def save(self, t, particle_vel, ball_pos, ball_vel, g, counter):
+        ke_gas, ke_ball, pe_ball, e_total, temp = Total_energy_parts(
+            particle_vel, ball_pos, ball_vel, g, self.y_ref)
+
+        record_time = 0.0 if self.last_t is None else t - self.last_t
+        if record_time > 0:
+            rate = counter.ball_impulse / record_time
+        else:
+            rate = np.zeros(2)        # the t = 0 record has no time behind it
+        self.last_t = t
+
+        row = (t, ball_pos[0], ball_pos[1], ball_vel[0], ball_vel[1],
+               ke_gas, ke_ball, pe_ball, e_total, temp,
+               rate[0], rate[1],
+               counter.total_ball_impulse[0], counter.total_ball_impulse[1],
+               counter.ball_hits, counter.wall_hits)
+        for k, v in zip(self.FIELDS, row):
+            self.data[k].append(float(v))
+
+    def arrays(self):
+        """All the records as numpy arrays, in a dictionary keyed by field name."""
+        return {k: np.array(v) for k, v in self.data.items()}
+
+    def energy_drift(self):
+        """Largest relative change of the total energy since the first record.
+        Should be about rounding size (the collisions are elastic). Note that the
+        ball's fall uses a constant-g update, so a small dt-dependent drift is
+        possible, but it should not grow steadily."""
+        e = np.array(self.data["e_total"])
+        if e.size == 0 or e[0] == 0:
+            return float("nan")
+        return float(np.max(np.abs(e - e[0])) / abs(e[0]))
+
+
+# ---- After the run -------------------------------------------------------------
+
+def Derive_steady_state(rec, t_start, t_stop=None):
+    """Terminal speed V, drag force F and gamma = F / V from the steady fall.
+
+    rec      a Recorder from one finished run
+    t_start  start of the steady window. Use a few relaxation times
+             (3 * info["relax_time"] from Compute_time_step); before that the
+             ball is still speeding up and F is less than M g.
+    t_stop   end of the window (default: the end of the run)
+
+    V  is the downward speed: minus the slope of y against t over the window.
+    F  is the drag force: the slope of the running impulse J_y against t over
+       the window (the impulse the gas gave the ball per unit time, upward).
+    Using slopes of straight-line fits uses every record and is less noisy than
+    comparing only the first and last points.
+
+    Returns a dictionary: V, F, gamma (= F / V), V_mean (the mean of -vy, as a
+    cross-check), F_expected (= M g, which F should equal in a steady fall),
+    window (t_first, t_last) and n_records.
+    """
+    d = rec.arrays()
+    t = d["t"]
+    mask = t >= t_start
+    if t_stop is not None:
+        mask &= t <= t_stop
+    if np.count_nonzero(mask) < 3:
+        raise ValueError("Derive_steady_state: fewer than 3 records in the window. "
+                         "The run was too short or t_start is too late.")
+
+    ts = t[mask]
+    V = -np.polyfit(ts, d["y"][mask], 1)[0]
+    F = np.polyfit(ts, d["J_y"][mask], 1)[0]
+    V_mean = -float(np.mean(d["vy"][mask]))
+
+    return {
+        "V": float(V),
+        "F": float(F),
+        "gamma": float(F / V) if V != 0 else float("nan"),
+        "V_mean": V_mean,
+        "window": (float(ts[0]), float(ts[-1])),
+        "n_records": int(ts.size),
+    }
+
+
+def Fit_gamma(V_list, F_list):
+    """gamma_measured from a sweep over g: the slope of F against V.
+
+    V_list, F_list   one terminal speed and drag force per run (one per g)
+
+    The drag is F = gamma * V, so the line should pass through zero. Two fits
+    are returned: a free straight line (slope and intercept) and a line forced
+    through the origin. If the intercept is far from 0, the drag is not linear
+    over this range of V.
+
+    Returns a dictionary: gamma (free-fit slope), intercept,
+    gamma_origin (through-origin slope), gamma_each (F / V for each run).
+    """
+    V = np.asarray(V_list, dtype=float)
+    F = np.asarray(F_list, dtype=float)
+    if V.size < 2:
+        raise ValueError("Fit_gamma needs at least 2 runs (different g values)")
+    slope, intercept = np.polyfit(V, F, 1)
+    return {
+        "gamma": float(slope),
+        "intercept": float(intercept),
+        "gamma_origin": float((V @ F) / (V @ V)),
+        "gamma_each": F / V,
+    }
