@@ -40,11 +40,8 @@ def Total_Energy():
 """
 
 def Advance_one_step(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt, g):
-    """Advance the gas and ball in place, then return this step's gas impulse on the ball.
+    """Move the particles and disk in place and return the gas impulse on the disk."""
 
-    dt is the step duration and g is the magnitude of the downward acceleration.
-    The caller advances the simulation clock by dt.
-    """
     particle_pos += particle_vel * dt
     ball_pos += ball_vel * dt
     ball_pos[1] -= 0.5 * g * dt**2
