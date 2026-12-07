@@ -147,6 +147,9 @@ Pseudocode (V4.0):
             It is a hit in this step if b_in >= 0 and b_out <= dt.
         A disk that is inside the cow now is also a hit.
 
+    (During one step the cow's path is treated as a straight line. Gravity
+    bends it by less than a millionth of a unit per step, so this is safe.)
+
     This also finds fast disks that went into the cow and out again within
     one step, which checking only the end positions would miss.
 
@@ -240,19 +243,19 @@ Pseudocode (V4.0):
     Use the remaining data (the steady window) to estimate the terminal
     speed and average drag force:
 
-        V = slope of a straight line fitted to the cow's height y against time
-            (downward speed)
+        V = minus the slope of a straight line fitted to the cow's height y
+            against time (y goes down, so this makes V positive)
 
         F = slope of a straight line fitted to J against time
 
     (Fits use every saved point, so they are less noisy than using only
     the first and last points.)
 
-    gamma_measured = F / V
+    gamma_run = F / V      (for this one run)
 
     Check whether F is close to M*g.
 
-    Compare gamma_measured with the theoretical gamma at the average gas
+    Compare gamma_run with the theoretical gamma at the average gas
     temperature T in the window (the gas warms up during the run):
         gamma_theory = gamma * M/(M + m) * sqrt(T / kT)
 
