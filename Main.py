@@ -31,14 +31,15 @@ slow, steady fall to measure the drag on.
 """
 
 
-
+# ==============================================================================
 # Initial and boundary conditions
-
+# ==============================================================================
+#
 # Boundary conditions: a closed box with four rigid walls. A gas particle that
 # reaches a wall bounces back elastically (Find_wall_hits and Reflect_off_wall,
 # called by Handle_collisions every step). The ball has no wall rule: Stop_check
 # ends the run before the ball gets near the floor, a side wall or the top.
-
+#
 # Initial conditions (from the plan):
 #   ball       in the middle of the box, top_gap below the top wall, at rest
 #   particles  at random places spread evenly over the box, none overlapping a
@@ -126,7 +127,7 @@ def Advance_one_step(particle_pos, particle_vel, ball_pos, ball_vel, box, counte
     ball_pos[1] -= 0.5 * g * dt**2
     ball_vel[1] -= g * dt
 
-    return Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt)
+    return Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, counter)
 
 
 # Collision resolution (Position/Velocity update)
@@ -205,12 +206,9 @@ def Resolve_ball_hit(i, particle_pos, particle_vel, ball_pos, ball_vel, m, M, co
 # Find collisions (Javad)
 
 # Once per time step, after the ball and the particles have moved:
-#   1. keep two short lists, the particles near the ball and the particles near a
-#      wall (Update_near_lists). Only these can collide soon, so only these are checked,
-#   2. find every particle that crossed a wall, and every particle whose path
-#      during the step touched the ball (not just the ones inside it at the end),
-#   3. pass each collision to the two collision resolution functions above,
-#   4. count the collisions and add up the impulses since the last record.
+#   1. find every particle that crossed a wall, and every particle inside the ball,
+#   2. pass each collision to the two collision resolution functions above,
+#   3. count the collisions and add up the impulses since the last record.
 #      The impulse the gas gives the ball is our drag measurement.
 
 # Positions and velocities are numpy arrays:
@@ -227,128 +225,50 @@ def Resolve_ball_hit(i, particle_pos, particle_vel, ball_pos, ball_vel, m, M, co
 #        counter.ball_impulse / record time, counter.total_ball_impulse):
 #     counter.reset_record()
 
-NEAR_SKIN = 3.0     # extra distance the near lists keep around the ball and the walls
-
-
-def Update_near_lists(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt,
-                      skin=NEAR_SKIN):
-    """Keep two short lists in counter: the particles near the ball and near a wall.
-
-    Measuring the distance from the ball (and the walls) to all 10,000 particles
-    every step is slow, and almost all of them are far away. A particle can only
-    hit the ball or a wall soon if it is close to it now. So, now and then, we list
-        counter.near_ball   particles closer than contact + skin to the ball's centre
-        counter.near_wall   particles closer than r + skin to a wall
-    and each step only these are checked (about 60 and 1,000 particles).
-    This is the grid idea with a single cell: the cell around the ball.
-
-    The lists stay right until some particle could have moved more than skin,
-    seen from the ball. counter.near_moved adds up the most any particle could have
-    moved since the lists were made: (fastest gas speed + ball speed) * dt each step.
-    When it passes the skin, the lists are made again from all the particles
-    (about every 50 steps). dt can be different every step.
-    """
-    ball_speed = np.sqrt(ball_vel @ ball_vel)
-    counter.near_moved += (counter.v_max_gas + ball_speed) * dt
-    if counter.near_ball is not None and counter.near_moved <= counter.near_skin:
-        return                                     # the lists are still right
-
-    r = radious_particles
-    contact = radious_ball + radious_particles
-    x_min, x_max, y_min, y_max = box
-    x = particle_pos[:, 0]
-    y = particle_pos[:, 1]
-
-    # Fastest gas particle now. Wall bounces don't change speeds; a ball hit can,
-    # so Handle_collisions puts every particle that hits the ball on both lists.
-    speed2 = np.sum(particle_vel * particle_vel, axis=1)
-    counter.v_max_gas = float(np.sqrt(speed2.max())) if speed2.size else 0.0
-
-    # The skin must be more than the farthest anything can move in one step.
-    counter.near_skin = max(skin, 2 * (counter.v_max_gas + ball_speed) * dt)
-    reach = contact + counter.near_skin
-    s = counter.near_skin
-
-    dist2 = (x - ball_pos[0]) ** 2 + (y - ball_pos[1]) ** 2
-    counter.near_ball = np.flatnonzero(dist2 < reach * reach)
-    counter.near_wall = np.flatnonzero((x < x_min + r + s) | (x > x_max - r - s)
-                                       | (y < y_min + r + s) | (y > y_max - r - s))
-    counter.near_moved = 0.0
-    counter.near_rebuilds += 1
-
-
-def Find_wall_hits(particle_pos, box, r, ids=None):
+def Find_wall_hits(particle_pos, box, r):
     """Find the particles that are overlapping a wall.
 
     A particle overlaps a wall when its centre is closer than its radius r to the
     wall (for the left wall: x < x_min + r).
-    ids   the particles to check (default: all of them). Handle_collisions passes
-          the near-wall list, so only particles close to a wall are checked.
     Returns a dictionary {"left": ids, "right": ids, "bottom": ids, "top": ids},
     where ids is an array of particle numbers. A particle in a corner is in two
     lists, because it bounces off two walls.
     """
     x_min, x_max, y_min, y_max = box
-    if ids is None:
-        ids = np.arange(len(particle_pos))
-    x = particle_pos[ids, 0]          # x position of every particle checked
-    y = particle_pos[ids, 1]          # y position of every particle checked
+    x = particle_pos[:, 0]          # x position of every particle
+    y = particle_pos[:, 1]          # y position of every particle
 
-    # ids[condition] keeps the particle numbers where the condition is True.
+    # np.flatnonzero gives the number of every particle where the condition is True.
     # A particle exactly touching a wall is not a hit yet, so these are strict < and >.
     return {
-        "left": ids[x < x_min + r],
-        "right": ids[x > x_max - r],
-        "bottom": ids[y < y_min + r],
-        "top": ids[y > y_max - r],
+        "left": np.flatnonzero(x < x_min + r),
+        "right": np.flatnonzero(x > x_max - r),
+        "bottom": np.flatnonzero(y < y_min + r),
+        "top": np.flatnonzero(y > y_max - r),
     }
 
 
-def Find_ball_hits(particle_pos, particle_vel, ball_pos, ball_vel, contact, dt, ids=None):
-    """Find the particles whose path touched the ball during the last step, earliest first.
+def Find_ball_hits(particle_pos, ball_pos, contact):
+    """Find the particles that are inside the ball, deepest first.
 
-    Looking only at where the particles are at the end of the step has two
-    problems: a fast particle can go into the ball and out again within one step
-    and be missed, and a hit is only seen once the particle is already inside the
-    ball, so the bounce happens at the wrong place. So instead we follow each
-    particle's straight path during the step, seen from the ball, and find where
-    it first touched the ball's circle (radius contact = R + r).
-
-    ids   the particles to check (default: all). Handle_collisions passes the
-          near-ball list.
-    Returns (hit_ids, back): particle hit_ids[k] touched the ball a time back[k]
-    before the end of the step (0 = at the end, dt = at the start), earliest first.
-    Usually both are empty: there are about 0.06 ball hits per step.
+    A particle touches the ball when their centres are closer than
+    contact = radious_ball + radious_particles.
+    Returns an array of particle numbers. Usually it is empty or holds one
+    particle, because dt is chosen to give about 0.06 ball hits per step.
     """
-    if ids is None:
-        ids = np.arange(len(particle_pos))
-    s = particle_pos[ids] - ball_pos     # where each particle is now, seen from the ball
-    u = particle_vel[ids] - ball_vel     # how it moves, seen from the ball
+    # Squared distance from the ball's centre to every particle's centre.
+    # Comparing squared distances saves 10,000 square roots every step.
+    dx = particle_pos[:, 0] - ball_pos[0]
+    dy = particle_pos[:, 1] - ball_pos[1]
+    dist2 = dx * dx + dy * dy
 
-    # A time b ago the particle was at s - u*b (a straight line). It was touching
-    # the ball when that point was a distance contact from the centre:
-    #     |s - u b|^2 = contact^2   ->   A b^2 - 2 B b + C = 0
-    # with A = u.u, B = s.u, C = s.s - contact^2. The two answers are
-    #     b_in  = (B + sqrt(B^2 - A C)) / A    when it went into the circle
-    #     b_out = (B - sqrt(B^2 - A C)) / A    when it came out (if it did)
-    # (no answer means the line misses the circle).
-    A = np.sum(u * u, axis=1)
-    B = np.sum(s * u, axis=1)
-    C = np.sum(s * s, axis=1) - contact * contact
-    disc = B * B - A * C
-    crosses = (A > 0) & (disc > 0)                 # the line goes through the circle
-    root = np.sqrt(np.where(crosses, disc, 0.0))
-    A_safe = np.where(A > 0, A, 1.0)               # (avoids dividing by 0)
-    b_in = np.where(crosses, (B + root) / A_safe, -1.0)
-    b_out = np.where(crosses, (B - root) / A_safe, -1.0)
 
-    # A hit in this step: the time inside the circle overlaps the step
-    # (b_in >= 0 and b_out <= dt), or the particle is inside the ball now anyway.
-    hit = (crosses & (b_in >= 0) & (b_out <= dt)) | (C < 0)
-    back = np.clip(np.where(crosses, b_in, 0.0), 0.0, dt)[hit]
-    hit_ids = ids[hit]
-    order = np.argsort(-back, kind="stable")       # earliest hit (largest back) first
-    return hit_ids[order], back[order]
+    inside = np.flatnonzero(dist2 < contact * contact)
+    """
+    # The particle furthest inside goes first (the pseudocode's rule). The order
+    only matters in the rare steps where two particles hit the ball at once.
+    """
+    return inside[np.argsort(dist2[inside], kind="stable")]
 
 
 class HitCounter:
@@ -367,17 +287,11 @@ class HitCounter:
         total_ball_impulse   the running impulse J from the pseudocode. The drag
                              measurement uses its change over the steady window.
         total_wall_impulse
-        receding             particles found touching the ball that were already
+        receding             particles found inside the ball that were already
                              moving away, so they didn't bounce. Should stay about 0.
-        through_hits         hits where the particle was outside the ball again by
-                             the end of the step. Only following the path finds
-                             these; the old "inside at the end" test missed them.
         multi_hit_steps      steps with 2 or more ball hits. If this is more than
                              about 1% of the steps, dt is too big.
         steps                steps counted so far
-
-    It also keeps the near lists between steps (see Update_near_lists):
-        near_ball, near_wall, near_moved, near_skin, v_max_gas, near_rebuilds
     """
 
     def __init__(self):
@@ -386,16 +300,8 @@ class HitCounter:
         self.total_ball_impulse = np.zeros(2)     # (x, y)
         self.total_wall_impulse = np.zeros(2)
         self.receding = 0
-        self.through_hits = 0
         self.multi_hit_steps = 0
         self.steps = 0
-        # Near lists: made on the first step
-        self.near_ball = None
-        self.near_wall = None
-        self.near_moved = 0.0
-        self.near_skin = NEAR_SKIN
-        self.v_max_gas = 0.0
-        self.near_rebuilds = 0
         self.reset_record()                       # sets the "since last record" numbers to 0
 
     def reset_record(self):
@@ -410,14 +316,12 @@ class HitCounter:
         return self.ball_hits + self.wall_hits
 
 
-def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt):
+def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, counter):
     """Find this step's collisions, have them resolved, and count them.
 
-    dt is the length of the step that was just taken (it can change from step to step).
-
     Order, from the pseudocode: walls first, then the ball. Ball hits are handled
-    one at a time, earliest first, and each one uses the ball velocity left by the
-    one before. That is what keeps the total energy exactly constant.
+    one at a time, and each one uses the ball velocity left by the one before.
+    That is what keeps the total energy exactly constant.
 
     Returns the impulse the gas gave the ball in this step (it is also added to counter).
     """
@@ -426,13 +330,8 @@ def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, count
     m, M, r = mass_particle, mass_ball, radious_particles
     contact = radious_ball + radious_particles     # centres closer than this = touching
 
-    # 0. Make the near lists again if they are out of date
-    Update_near_lists(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt)
-
-    # 1. Particles against the walls (only the ones near a wall can have crossed one)
-    #    Each wall is a mirror: Reflect_off_wall mirrors the position back inside
-    #    and reverses the velocity component into the wall.
-    for wall, ids in Find_wall_hits(particle_pos, box, r, counter.near_wall).items():
+    # 1. Particles against the walls 
+    for wall, ids in Find_wall_hits(particle_pos, box, r).items():
         if ids.size == 0:
             continue                                     # nothing crossed this wall
         v_before = particle_vel[ids].copy()              # kept to measure the wall's impulse
@@ -445,33 +344,12 @@ def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, count
         counter.wall_impulse += impulse
         counter.total_wall_impulse += impulse
 
-    # 2. Particles against the ball, earliest hit first. A hit changes the ball's
-    #    velocity, so after each one the other paths are checked again.
+    # 2. Particles against the ball 
     step_impulse = np.zeros(2)      # impulse on the ball during this step
     hits = 0                        # particles that really bounced off the ball
-    done = []                       # particles already handled in this step
-    while True:
-        candidates = counter.near_ball
-        if done:
-            candidates = candidates[~np.isin(candidates, done)]
-        hit_ids, back = Find_ball_hits(particle_pos, particle_vel, ball_pos, ball_vel,
-                                       contact, dt, candidates)
-        if hit_ids.size == 0:
-            break
-        i, b = hit_ids[0], back[0]  # the earliest hit: particle i, a time b before the end
-        done.append(i)
-
-        # Outside the ball again by the end of the step? The old test would have missed it.
-        sep = particle_pos[i] - ball_pos
-        if sep @ sep >= contact * contact:
-            counter.through_hits += 1
-
-        # Move the particle back along its path to where it touched the ball
-        # (seen from the ball), so the bounce happens at the right place.
+    for i in Find_ball_hits(particle_pos, ball_pos, contact):
         pos_before = ball_pos.copy()
         vel_before = ball_vel.copy()
-        particle_pos[i] -= (particle_vel[i] - vel_before) * b
-
         dV = Resolve_ball_hit(i, particle_pos, particle_vel, ball_pos, ball_vel, m, M, contact)
         dV = np.asarray(dV, dtype=float)
 
@@ -482,21 +360,13 @@ def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, count
         if not np.allclose(ball_vel - vel_before, dV, rtol=0.0, atol=1e-12):
             raise ValueError("Resolve_ball_hit must change ball_vel in place by the dV it returns")
 
-        # Let the particle finish the step from the contact point, with its new velocity.
-        particle_pos[i] += (particle_vel[i] - vel_before) * b
-
         if np.any(dV):
             # A real bounce: the ball's momentum changed by M * dV.
             hits += 1
             step_impulse += M * dV
         else:
-            # The particle was touching the ball but already moving away: no bounce.
+            # The particle was inside the ball but already moving away: no bounce.
             counter.receding += 1
-
-        # The hit may have made this particle faster than the near lists allow for,
-        # so the walls keep checking it until the lists are made again.
-        if not np.any(counter.near_wall == i):
-            counter.near_wall = np.append(counter.near_wall, i)
 
     # 3. Add this step's numbers to the counter
     counter.ball_hits += hits
@@ -554,8 +424,7 @@ data, and we have no collision rule for the ball hitting a wall.
  was too short. "not finite" means something broke, so throw that run away.
 """
 
-def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=None, wall_gap=None,
-               particle_pos=None):
+def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=10.0, wall_gap=5.0):
     """Decide whether the run should stop after this step.
 
     ball_pos, ball_vel   the ball's position and velocity (2 numbers each)
@@ -563,29 +432,17 @@ def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=None, wall_gap=None,
     box                  (x_min, x_max, y_min, y_max)
     t_end                the time limit
     floor_gap            stop when the ball's bottom is closer than this to the floor
-                         (default 2R = 10, so it grows if the ball gets bigger)
-    wall_gap             stop when the ball is closer than this to a side wall or
-                         the top (default R = 5)
-    particle_pos         optional: also check that every gas particle is still a
-                         real number. This looks at all the particles, so
-                         Run_simulation passes it only at each record.
+    wall_gap             stop when the ball is closer than this to a side wall or the top
 
     Returns (stop, reason): stop is True or False, and reason is "not finite",
     "floor", "side wall", "top wall", "time limit", or "" when the run goes on.
     """
     R = radious_ball
-    if floor_gap is None:
-        floor_gap = 2 * R
-    if wall_gap is None:
-        wall_gap = R
 
     # 1. Broken run: a NaN or infinite position or velocity. Checked first because
     #    any comparison with NaN is False, so the checks below would never notice
-    #    it and the run would go on until t_end. The same is true for the gas: a
-    #    NaN particle would never hit anything again, so it is checked too.
+    #    it and the run would go on until t_end.
     if not (np.all(np.isfinite(ball_pos)) and np.all(np.isfinite(ball_vel))):
-        return True, "not finite"
-    if particle_pos is not None and not np.all(np.isfinite(particle_pos)):
         return True, "not finite"
 
     x_min, x_max, y_min, y_max = box
@@ -939,10 +796,7 @@ def Run_simulation(g, seed=1, box=box, t_end=5000.0, record_dt=1.0,
             rec.save(t, particle_vel, ball_pos, ball_vel, g, counter)
             counter.reset_record()
 
-        # At each record, Stop_check also checks the gas for NaN (it looks at all particles)
-        recorded = step % steps_per_record == 0
-        stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end,
-                                  particle_pos=particle_pos if recorded else None)
+        stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end)
         if stop:
             break
 
@@ -988,7 +842,7 @@ def Run_simulation(g, seed=1, box=box, t_end=5000.0, record_dt=1.0,
                   f"   F / V = {result['gamma']:.2f}   gas T in the window = {T_window:.3f}")
         print(f"    checks: energy drift {run['energy_drift']:.1e}, "
               f"steps with 2+ ball hits {100 * counter.multi_hit_steps / step:.2f}%, "
-              f"receding {counter.receding}, pass-through hits {counter.through_hits}")
+              f"receding {counter.receding}")
     return run
 
 
