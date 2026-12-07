@@ -6,6 +6,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import time
 import os
+import os
 
 
 mass_ball = 2e5     # Mass of the ball (big particle)
@@ -16,9 +17,8 @@ radius_particles = 1e-6     # radius of the small particles
 
 N_particles = 10**4
 
-initial_V_x_ball = 0.   # The ball starts at rest (from the plan)
-
-Initial_V_y_ball = 0.   # The ball starts at rest (from the plan)
+initial_V_x_ball = 0.   # Please change here I just put a number
+Initial_V_y_ball = 0.   # Please change here I just put a number
 
 gravity_const = 0.0125     # default g, in simulation units (kT = 1, m = 1)
 """
@@ -429,6 +429,9 @@ def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, count
     # 0. Make the near lists again if they are out of date
     Update_near_lists(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt)
 
+    # 0. Make the near lists again if they are out of date
+    Update_near_lists(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt)
+
     # 1. Particles against the walls (only the ones near a wall can have crossed one)
     #    Each wall is a mirror: Reflect_off_wall mirrors the position back inside
     #    and reverses the velocity component into the wall.
@@ -573,6 +576,11 @@ def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=None, wall_gap=None,
     Returns (stop, reason): stop is True or False, and reason is "not finite",
     "floor", "side wall", "top wall", "time limit", or "" when the run goes on.
     """
+    R = radius_ball
+    if floor_gap is None:
+        floor_gap = 2 * R
+    if wall_gap is None:
+        wall_gap = R
     R = radius_ball
     if floor_gap is None:
         floor_gap = 2 * R

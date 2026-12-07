@@ -1,17 +1,11 @@
-# PHY-607-In-Class-N-Body
+As a group we need to build a simple n-body simulation of a heavy projectile (the circular mass, or "cow") moving through a gas of particles, and measure the drag force on it. We chose speed as our variable: by changing gravity (g = 0.006, 0.0125, 0.025 and 0.05) we change how fast the projectile falls. We then compare the drag at each speed with a prediction made before running the program: linear drag, F = γV, with γ ≈ 14.
 
-As a group we need to build a simple n-body simulation of a heavy projectile moving through a fluid of particles, then measure the drag force on it (the circular mass/cow moving through a gas). The final product would be measuring how drag depends on one variable of our choosing (ex. Speed, projectile size, or fluid density) and comparing it to a prediction made prior to running the program. 
+This simulation takes place within a 2D box (100 wide and 200 tall, with rigid walls), with the heavy projectile (M = 200, R = 5) dropped from rest at the top centre under only the force of gravity. Our fluid is a gas with some special features to help the simulation run smoother: the gas particles (m = 1, r = 0.5) cannot self interact (the gas can only hit the walls or the cow), and every interaction is an elastic collision.
 
-This simulation will take place within a 2D box with the heavy projectile being dropped from the top centre under only the force of gravity. Our fluid is actually a gas with some special features to help the simulation run smoother, the gas particles cannot self interact (the gas can only hit the walls or the cow) and every interaction will be an elastic collision.
+To get to our final goal of measuring drag we need to look at the projectile. The projectile will speed up until the drag balances its weight, so its terminal speed gives a direct drag measurement: at terminal speed the drag equals M·g. We also measure the drag a second way, by adding up the impulse the gas gives the projectile in each hit and dividing by the time. The two should agree. The run stops before the projectile reaches the floor, since nothing after that is drag data.
 
-To get to our final goal of measuring drag we need to look at the projectile. The projectile will speed up until the drag balances its weight, so its terminal speed gives a direct drag measurement for us to compare with our predicted value. 
+It is also important to note that we work with 10,000 gas particles, the minimum required for our final calculations.
 
-It is also important to note that we need to work with a minimum of 10,000 gas particles when doing our final calculations. 
+Summarized list of our assumptions: Gas particles do not interact with each other; they only hit the walls or the projectile. Every collision is elastic and the walls are rigid, so total energy is conserved. Gravity acts only on the projectile, so there is no buoyancy. The projectile is a smooth disk, so there is no tangential force. All drag comes from the normal impulse in each hit; there is no friction term to model. The projectile's speed stays smaller than the thermal speed of the gas (about 0.07 to 0.56, against a thermal speed of 1), and much smaller in the slower runs. Because the gas never collides with itself, the drag here is free-molecular drag, with no viscosity involved.
 
-Summarized list of our assumptions: 
-Gas particles do not interact with each other; they only hit the walls or the projectile.
-Every collision is elastic and the walls are rigid, so total energy is conserved.
-Gravity acts only on the projectile, so there is no buoyancy.
-The projectile is a smooth disk, so there is no tangential force. All drag comes from the normal impulse in each hit; there is no friction term to model.
-The projectile’s speed stays much smaller than the thermal speed of the gas, at least in the main runs.
-Because the gas never collides with itself, the drag here is free-molecular drag, with no viscosity involved. 
+Limitations: with r = 0.5 at this density, real gas particles would hit each other often, so letting them pass through each other is a model choice, and a smaller r would be more realistic. The mass ratio M/m = 200 is also small, so the projectile jiggles (Brownian motion). In the slowest run its random speed (about 0.07) is as big as its falling speed, and a heavier projectile would fall more smoothly.

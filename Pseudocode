@@ -1,0 +1,300 @@
+Pseudocode (V4.0):
+
+
+1. Parameters
+
+    Gas:
+        Number of disks N = 10,000 or more
+        Mass m = 1
+        Radius r = 0.5
+        Temperature kT = 1
+
+    Cow:
+        Mass M = 200
+        Radius R = 5
+        Initial velocity = 0
+
+    Box:
+        Width W = 100
+        Height H = 200
+        Rigid walls
+
+    Set gravity g (acts only on the cow).
+    Set the random seed, maximum simulation time, and animation option.
+    Save all parameters for each run.
+
+    Gas disks collide with the walls and the cow, but not with each other.
+
+
+2. Calculate Initial Values
+
+    contact_distance = R + r
+
+    n = N / accessible area of the box
+
+    gamma = sqrt(2*pi) * m * n * 2(R + r) * sqrt(kT/m)
+
+    tau = M / gamma
+
+    predicted_terminal_speed = M*g / gamma
+
+    hit_rate = n * 2(R + r) * (mean gas speed + predicted_terminal_speed)
+
+    dt = the smallest of:
+        0.1 / hit_rate                     (at most about 0.1 cow hits per step)
+        0.01 * (R + r) / (fastest expected gas speed + predicted_terminal_speed)
+        0.01 * sqrt(kT/m) / g              (gravity changes the cow's speed only a little per step)
+
+    Round dt down to 1, 2 or 5 times a power of 10, so that
+    1 time unit contains a whole number of steps.
+
+
+3. Initialize the system
+
+    Place the cow at the top center of the box, with a gap of 10
+    between the cow and the top wall.
+
+    Set the cow's velocity to zero.
+
+    For each gas disk:
+        Generate a random position inside the box, at least r from every wall.
+
+        While the disk overlaps the cow:
+            Generate another random position.
+
+        Generate vx and vy from a normal distribution
+        with standard deviation sqrt(kT/m).
+
+    Subtract the average gas velocity from all gas velocities
+    to remove any overall drift.
+
+    Scale all gas velocities by the same factor so that
+    Gas KE / N = kT exactly.
+
+    Set time = 0.
+    Set total upward impulse J = 0.
+    Set collision counters to zero.
+    Save the initial state.
+
+
+4. Main Loop
+
+    While the stopping conditions are not met:
+
+        # Move the cow under gravity
+
+        cow.x = cow.x + cow.vx * dt
+        cow.y = cow.y + cow.vy * dt - 0.5 * g * dt^2
+        cow.vy = cow.vy - g * dt
+
+        # Move the gas disks
+
+        For each gas disk:
+            disk.position = disk.position + disk.velocity * dt
+
+        Find and resolve this step's collisions (section 5).
+
+        time = number of steps * dt
+
+        (Testing option: check that no disk is inside the cow or outside the box.)
+
+        If one time unit has passed:
+            Save the measurements.
+            Reset the collision counters and interval impulse.
+
+        If animation is on:
+            Update the animation.
+
+        Check the stopping conditions.
+
+    Return the saved data and the reason the simulation stopped.
+
+
+5. Find collisions
+
+    # Near lists: only disks close to the cow or to a wall can collide soon,
+    # so only those are checked each step instead of all N disks.
+
+    moved = moved + (fastest gas speed + cow speed) * dt
+
+    If the lists don't exist yet, or moved > 3:
+        near_cow  = the disks closer than (R + r) + 3 to the cow's center
+        near_wall = the disks closer than r + 3 to a wall
+        moved = 0
+    (This happens about every 100 steps.)
+
+    # Wall collisions: each wall is a mirror
+
+    For each disk on near_wall that crossed a wall:
+        Mirror its position back inside the box.
+        Reverse the velocity component normal to the wall.
+        Increase the wall collision counter.
+
+    # Cow collisions: follow each disk's straight path during the step
+
+    For each disk on near_cow, seen from the cow:
+        s = disk.position - cow.position      (at the end of the step)
+        u = disk.velocity - cow.velocity
+
+        A time b ago the disk was at s - u*b. It touched the cow when
+            |s - u*b| = R + r
+        which is the quadratic
+            A*b^2 - 2*B*b + C = 0,   A = u.u,  B = s.u,  C = s.s - (R + r)^2
+
+        If it has a solution:
+            b_in  = (B + sqrt(B^2 - A*C)) / A     (when the disk went into the circle)
+            b_out = (B - sqrt(B^2 - A*C)) / A     (when it came out)
+            It is a hit in this step if b_in >= 0 and b_out <= dt.
+        A disk that is inside the cow now is also a hit.
+
+    (During one step the cow's path is treated as a straight line. Gravity
+    bends it by less than a millionth of a unit per step, so this is safe.)
+
+    This also finds fast disks that went into the cow and out again within
+    one step, which checking only the end positions would miss.
+
+    Handle the hits one at a time, earliest first (largest b_in):
+        b = the smaller of b_in and dt
+        Move the disk back along its path to where it touched the cow:
+            disk.position = disk.position - u * b
+        Resolve the collision there (section 6).
+        Let the disk finish the step with its new velocity:
+            disk.position = disk.position + (disk.velocity - cow velocity before the hit) * b
+        Add the upward impulse received by the cow to J.
+        Increase the cow collision counter if a collision occurred.
+        Put the disk on near_wall too (the hit may have made it faster).
+        Check the paths of the remaining disks again (the cow's velocity changed).
+
+
+6. Cow collision
+
+    Get the unit vector n_hat pointing from the cow to the disk.
+
+    v_rel = disk.velocity - cow.velocity
+    v_n = dot(v_rel, n_hat)
+
+    If v_n < 0:
+
+        # The disk is moving toward the cow
+
+        dv = -2*M/(m + M) * v_n * n_hat
+        dV =  2*m/(m + M) * v_n * n_hat
+
+        disk.velocity = disk.velocity + dv
+        cow.velocity = cow.velocity + dV
+
+        impulse = M * dV
+
+    Else:
+        impulse = 0
+
+    Move the disk just outside the cow to remove any overlap.
+
+    Do not change the cow's position during the collision.
+
+    Handle collisions one at a time so that energy and momentum
+    are conserved in each collision.
+
+    Return impulse.
+
+
+7. Save measurements
+
+    Save:
+        Time
+        Cow position and velocity
+        Impulse received since the last measurement
+        Total accumulated impulse J
+        Number of cow collisions
+        Number of wall collisions
+
+    Calculate:
+        Drag force = interval impulse / recording interval
+
+        Gas KE = sum of 0.5*m*v^2 for all disks
+
+        Cow KE = 0.5*M*V^2
+
+        Cow PE = M*g*y
+
+        Total energy = Gas KE + Cow KE + Cow PE
+
+        Gas temperature = Gas KE / N
+
+    Save these values.
+
+
+8. Stopping Conditions
+
+    Stop the simulation if:
+        The bottom of the cow is within 2R (= 10) of the floor.
+        The cow is within R (= 5) of a side wall or the top wall.
+        The maximum simulation time is reached.
+        The cow's position or velocity becomes invalid (NaN or infinite).
+        At each saved measurement: any gas disk's position becomes invalid.
+
+    Save the reason for stopping.
+
+
+9. Analyze each run
+
+    Ignore the initial part of the run (t < 3*tau).
+
+    Use the remaining data (the steady window) to estimate the terminal
+    speed and average drag force:
+
+        V = minus the slope of a straight line fitted to the cow's height y
+            against time (y goes down, so this makes V positive)
+
+        F = slope of a straight line fitted to J against time
+
+    (Fits use every saved point, so they are less noisy than using only
+    the first and last points.)
+
+    gamma_run = F / V      (for this one run)
+
+    Check whether F is close to M*g.
+
+    Compare gamma_run with the theoretical gamma at the average gas
+    temperature T in the window (the gas warms up during the run):
+        gamma_theory = gamma * M/(M + m) * sqrt(T / kT)
+
+    # Compare drag with theoretical predictions
+
+    At low speeds:
+        F = gamma * V
+
+    At high speeds:
+        F is approximately proportional to V^2.
+
+    # Energy transferred to the gas
+
+    Calculate drag power:
+        P = F * V
+
+    Integrate drag power over time.
+
+    Compare the result with the increase in gas kinetic energy.
+
+
+10. Run for different values of gravity
+
+    g_values = [0.006, 0.0125, 0.025, 0.05]
+
+    For each g in g_values:
+        For 3 different random seeds (3 to 5 if time allows):
+            Run the simulation.
+            Calculate terminal speed and average drag force.
+            Save the results.
+
+        Calculate the average results across seeds.
+        Uncertainty of V and F = standard deviation across seeds / sqrt(number of seeds)
+
+    Save all results to CSV files for plotting.
+
+    Plot F vs V.
+
+    Fit a straight line to F against V (also one forced through 0).
+    Its slope is gamma_measured.
+
+    Compare the measured drag with the theoretical prediction.
