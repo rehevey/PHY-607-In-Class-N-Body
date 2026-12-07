@@ -153,7 +153,7 @@ def Reflect_off_wall(particle_pos, particle_vel, ids, wall, box, r):
         axis, line = 1, y_max - r
     else:
         raise ValueError("unknown wall: " + str(wall))
-    
+
     """
     # Mirror the position: a particle that went a distance d past the line
     ends up the same distance d back inside it.
@@ -538,7 +538,7 @@ def Check_geometry(particle_pos, ball_pos, box, tol=1e-9):
     return int(inside_ball), int(outside_box)
 
 
-# Stopping function (Javad) 
+# Stopping function (Javad)
 # This is basically the termination function
 
 """
@@ -1138,6 +1138,637 @@ if __name__ == "__main__":
         run_box = box
         check, folder = False, "results"
 
+# ---- Energies and temperature -------------------------------------------------
+
+def Kinetic_energy_gas(particle_vel):
+    """KE of all the gas particles: sum of 1/2 m v^2."""
+    return 0.5 * mass_particle * float(np.sum(particle_vel * particle_vel))
+
+
+def Kinetic_energy_ball(ball_vel):
+    """KE of the ball: 1/2 M V^2."""
+    return 0.5 * mass_ball * float(ball_vel @ ball_vel)
+
+
+def Potential_energy_ball(ball_pos, g, y_ref=0.0):
+    """PE of the ball: M g (y - y_ref). y_ref is the height where PE = 0
+    (use the floor, box[2], if you want PE measured up from the floor)."""
+    return mass_ball * g * float(ball_pos[1] - y_ref)
+
+
+def Gas_temperature(ke_gas, n_particles=None):
+    """Gas temperature = KE_gas / number of particles.
+    In 2D each particle has 2 degrees of freedom with kT/2 each, so this is kT
+    (it should stay near 1 in our units)."""
+    if n_particles is None:
+        n_particles = N_particles
+    return ke_gas / n_particles
+
+
+def Total_energy_parts(particle_vel, ball_pos, ball_vel, g, y_ref=0.0):
+    """Returns (KE_gas, KE_ball, PE_ball, E_total, T_gas) for the current state."""
+    ke_gas = Kinetic_energy_gas(particle_vel)
+    ke_ball = Kinetic_energy_ball(ball_vel)
+    pe_ball = Potential_energy_ball(ball_pos, g, y_ref)
+    e_total = ke_gas + ke_ball + pe_ball
+    temp = Gas_temperature(ke_gas, len(particle_vel))
+    return ke_gas, ke_ball, pe_ball, e_total, temp
+
+
+# ---- Recording during the run ---------------------------------------------------
+
+class Recorder:
+    """Stores one row of quantities every time save() is called.
+
+    save() reads the HitCounter but does NOT reset it. Call counter.reset_record()
+    right after save(), as the notes in the collision section say.
+
+    The impulse rate is counter.ball_impulse / (time since the previous record),
+    i.e. the average force the gas gave the ball over that record (x and y).
+    total_ball_impulse (the running impulse J) is stored too, because the drag
+    measurement uses its change over the steady window.
+    """
+
+    FIELDS = ("t", "x", "y", "vx", "vy",
+              "ke_gas", "ke_ball", "pe_ball", "e_total", "temp",
+              "rate_x", "rate_y", "J_x", "J_y",
+              "ball_hits", "wall_hits")
+
+    def __init__(self, y_ref=0.0):
+        self.y_ref = y_ref
+        self.data = {k: [] for k in self.FIELDS}
+        self.last_t = None            # time of the previous record
+
+    def save(self, t, particle_vel, ball_pos, ball_vel, g, counter):
+        ke_gas, ke_ball, pe_ball, e_total, temp = Total_energy_parts(
+            particle_vel, ball_pos, ball_vel, g, self.y_ref)
+
+        record_time = 0.0 if self.last_t is None else t - self.last_t
+        if record_time > 0:
+            rate = counter.ball_impulse / record_time
+        else:
+            rate = np.zeros(2)        # the t = 0 record has no time behind it
+        self.last_t = t
+
+        row = (t, ball_pos[0], ball_pos[1], ball_vel[0], ball_vel[1],
+               ke_gas, ke_ball, pe_ball, e_total, temp,
+               rate[0], rate[1],
+               counter.total_ball_impulse[0], counter.total_ball_impulse[1],
+               counter.ball_hits, counter.wall_hits)
+        for k, v in zip(self.FIELDS, row):
+            self.data[k].append(float(v))
+
+    def arrays(self):
+        """All the records as numpy arrays, in a dictionary keyed by field name."""
+        return {k: np.array(v) for k, v in self.data.items()}
+
+    def energy_drift(self):
+        """Largest relative change of the total energy since the first record.
+        Should be rounding size, far under the plan's 1e-9: the collisions are
+        elastic, and Advance_one_step moves the ball with the exact formula for
+        constant g, so no energy is made or lost. Anything bigger means a bug."""
+        e = np.array(self.data["e_total"])
+        if e.size == 0 or e[0] == 0:
+            return float("nan")
+        return float(np.max(np.abs(e - e[0])) / abs(e[0]))
+
+
+# ---- After the run -------------------------------------------------------------
+
+def Derive_steady_state(rec, t_start, t_stop=None, g=None):
+    """Terminal speed V, drag force F and gamma = F / V from the steady fall.
+
+    rec      a Recorder from one finished run
+    t_start  start of the steady window. Use a few relaxation times
+             (3 * info["relax_time"] from Compute_time_step); before that the
+             ball is still speeding up and F is less than M g.
+    t_stop   end of the window (default: the end of the run)
+    g        gravity of the run, used for F_expected = M g (optional)
+
+    V  is the downward speed: minus the slope of y against t over the window.
+    F  is the drag force: the slope of the running impulse J_y against t over
+       the window (the impulse the gas gave the ball per unit time, upward).
+    Using slopes of straight-line fits uses every record and is less noisy than
+    comparing only the first and last points.
+
+    Returns a dictionary: V, F, gamma (= F / V), V_mean (the mean of -vy, as a
+    cross-check), F_expected (= M g, which F should equal in a steady fall;
+    nan if g is not given), window (t_first, t_last) and n_records.
+    """
+    d = rec.arrays()
+    t = d["t"]
+    mask = t >= t_start
+    if t_stop is not None:
+        mask &= t <= t_stop
+    if np.count_nonzero(mask) < 3:
+        raise ValueError("Derive_steady_state: fewer than 3 records in the window. "
+                         "The run was too short or t_start is too late.")
+
+    ts = t[mask]
+    V = -np.polyfit(ts, d["y"][mask], 1)[0]
+    F = np.polyfit(ts, d["J_y"][mask], 1)[0]
+    V_mean = -float(np.mean(d["vy"][mask]))
+
+    return {
+        "V": float(V),
+        "F": float(F),
+        "gamma": float(F / V) if V != 0 else float("nan"),
+        "V_mean": V_mean,
+        "F_expected": float(mass_ball * g) if g is not None else float("nan"),
+        "window": (float(ts[0]), float(ts[-1])),
+        "n_records": int(ts.size),
+    }
+
+
+def Fit_gamma(V_list, F_list):
+    """gamma_measured from a sweep over g: the slope of F against V.
+
+    V_list, F_list   one terminal speed and drag force per run (one per g)
+
+    The drag is F = gamma * V, so the line should pass through zero. Two fits
+    are returned: a free straight line (slope and intercept) and a line forced
+    through the origin. If the intercept is far from 0, the drag is not linear
+    over this range of V.
+
+    Returns a dictionary: gamma (free-fit slope), intercept,
+    gamma_origin (through-origin slope), gamma_each (F / V for each run).
+    """
+    V = np.asarray(V_list, dtype=float)
+    F = np.asarray(F_list, dtype=float)
+    if V.size < 2:
+        raise ValueError("Fit_gamma needs at least 2 runs (different g values)")
+    slope, intercept = np.polyfit(V, F, 1)
+    return {
+        "gamma": float(slope),
+        "intercept": float(intercept),
+        "gamma_origin": float((V @ F) / (V @ V)),
+        "gamma_each": F / V,
+    }
+
+
+# Simulation: one run (the main loop) and the sweep over g
+
+
+def Run_simulation(g, seed=1, box=box, t_end=5000.0, record_dt=1.0,
+                   check_geometry=False, verbose=True, dt=None):
+    """One drop: the ball falls from rest through the gas until Stop_check ends the run.
+
+    g               gravity for this run (simulation units)
+    seed            random seed for the starting state (same seed = same run)
+    box             (x_min, x_max, y_min, y_max)
+    t_end           time limit
+    record_dt       time between records (1 time unit, as in the plan)
+    check_geometry  True = call Check_geometry after every step and stop with an
+                    error if a particle is inside the ball or outside the box
+                    (slower, for testing)
+    verbose         True = print a short report at the end
+    dt              time step to use. None (the default) = the one Compute_time_step
+                    chooses. Convergence_test sets it to compare runs at different dt.
+
+    Returns a dictionary with
+      the parameters    g, seed, N, m, M, r, R, box, dt (the plan says to save them)
+      what happened     steps, t (time at the end), reason (why it stopped), run_time
+      rec               the Recorder, with every record
+      counter           the HitCounter
+      info              the numbers behind dt, from Compute_time_step
+      result            V, F, gamma, ... from Derive_steady_state
+                        (None if there was no steady window)
+      T_window          average gas temperature in the steady window
+      energy_drift      from the Recorder
+      particle_vel_start, particle_vel_end   gas velocities, for the speed histogram
+    """
+    clock = time.perf_counter()
+
+    # Time step from the hit rate (unless one was given), and how many steps make one record
+    dt_auto, info = Compute_time_step(box, g=g, kT=kT, verbose=False)
+    if dt is None:
+        dt = dt_auto
+    steps_per_record = max(1, round(record_dt / dt))
+    if abs(steps_per_record * dt - record_dt) > 1e-9 * record_dt:
+        print(f"WARNING: record_dt = {record_dt:g} is not a whole number of steps of "
+              f"dt = {dt:g}; each record covers {steps_per_record * dt:g} instead")
+
+    # Starting state
+    rng = np.random.default_rng(seed)
+    particle_pos, particle_vel, ball_pos, ball_vel = Initial_conditions(box, rng)
+    particle_vel_start = particle_vel.copy()
+
+    # Counters, and the record at t = 0
+    counter = HitCounter()
+    rec = Recorder(y_ref=box[2])                 # PE measured up from the floor
+    rec.save(0.0, particle_vel, ball_pos, ball_vel, g, counter)
+    counter.reset_record()
+
+    # Main loop: one time step each time round
+    step = 0
+    while True:
+        Advance_one_step(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt, g)
+        step += 1
+        t = step * dt              # better than t += dt, which slowly piles up rounding error
+
+        if check_geometry:
+            inside_ball, outside_box = Check_geometry(particle_pos, ball_pos, box)
+            if inside_ball or outside_box:
+                raise RuntimeError(f"Geometry check failed at step {step} (t = {t:g}): "
+                                   f"{inside_ball} particle(s) inside the ball, "
+                                   f"{outside_box} outside the box")
+
+        if step % steps_per_record == 0:
+            rec.save(t, particle_vel, ball_pos, ball_vel, g, counter)
+            counter.reset_record()
+
+        # At each record, Stop_check also checks the gas for NaN (it looks at all particles)
+        recorded = step % steps_per_record == 0
+        stop, reason = Stop_check(ball_pos, ball_vel, t, box, t_end,
+                                  particle_pos=particle_pos if recorded else None)
+        if stop:
+            break
+
+    # Save the final state too, unless it was just saved or it is broken
+    if step % steps_per_record != 0 and reason != "not finite":
+        rec.save(t, particle_vel, ball_pos, ball_vel, g, counter)
+        counter.reset_record()
+
+    # Drag from the steady window: 3 relaxation times after the start, to the end.
+    # A broken run ("not finite") is thrown away, as the Stop_check notes say.
+    result, T_window = None, float("nan")
+    if reason != "not finite":
+        try:
+            result = Derive_steady_state(rec, t_start=3 * info["relax_time"], g=g)
+        except ValueError:
+            result = None                  # too short: fewer than 3 records in the window
+    if result is not None:
+        d = rec.arrays()
+        first, last = result["window"]
+        in_window = (d["t"] >= first) & (d["t"] <= last)
+        T_window = float(np.mean(d["temp"][in_window]))
+
+    run = {
+        "g": g, "seed": seed, "N": len(particle_pos),
+        "m": mass_particle, "M": mass_ball, "r": radious_particles, "R": radious_ball,
+        "box": tuple(box), "dt": dt,
+        "steps": step, "t": t, "reason": reason,
+        "rec": rec, "counter": counter, "info": info,
+        "result": result, "T_window": T_window,
+        "energy_drift": rec.energy_drift(),
+        "particle_vel_start": particle_vel_start,
+        "particle_vel_end": particle_vel.copy(),
+        "run_time": time.perf_counter() - clock,
+    }
+
+    if verbose:
+        print(f"g = {g:g}, seed {seed}: stopped ({reason}) at t = {t:.1f}, "
+              f"{step:,} steps of dt = {dt:g}, {run['run_time']:.0f} s")
+        if result is None:
+            print("    no steady window: the run was too short")
+        else:
+            print(f"    V = {result['V']:.4f}   F = {result['F']:.4f} (M g = {result['F_expected']:.4f})"
+                  f"   F / V = {result['gamma']:.2f}   gas T in the window = {T_window:.3f}")
+        print(f"    checks: energy drift {run['energy_drift']:.1e}, "
+              f"steps with 2+ ball hits {100 * counter.multi_hit_steps / step:.2f}%, "
+              f"receding {counter.receding}, pass-through hits {counter.through_hits}")
+    return run
+
+
+def Drag_sweep(g_values=G_VALUES, seeds=(1,), **run_options):
+    """Run every g with every seed, then fit gamma (the slope of F against V).
+
+    g_values      the g values to run
+    seeds         one run per seed for each g (the plan suggests 3 to 5 seeds)
+    run_options   passed on to Run_simulation (box, t_end, record_dt,
+                  check_geometry, verbose)
+
+    Returns (runs, table, fit):
+      runs   every Run_simulation result, in a list
+      table  one dictionary per g, averaged over the seeds:
+             g, V, V_err, F, F_err, F_expected (= M g), gamma (= F / V),
+             T_window, gamma_pred (the plan's prediction at T_window), n_runs.
+             The errors are the spread over the seeds / sqrt(number of seeds),
+             so they are nan with one seed.
+      fit    Fit_gamma of F against V (None with fewer than 2 g values)
+    """
+    runs, table = [], []
+    for g in g_values:
+        good = []                                  # runs of this g with a steady window
+        for seed in seeds:
+            run = Run_simulation(g, seed=seed, **run_options)
+            runs.append(run)
+            if run["result"] is not None:
+                good.append(run)
+        if not good:
+            print(f"WARNING: no usable run for g = {g:g}")
+            continue
+
+        V = np.array([run["result"]["V"] for run in good])
+        F = np.array([run["result"]["F"] for run in good])
+        T = np.array([run["T_window"] for run in good])
+        k = len(good)
+
+        def error(x):          # spread over the seeds / sqrt(number of seeds)
+            return float(np.std(x, ddof=1) / np.sqrt(k)) if k > 1 else float("nan")
+
+        # The plan's prediction: gamma = sqrt(2 pi) n m D v_th M / (M + m), D = 2 (R + r).
+        # Compute_time_step's gamma is the same without the M / (M + m). v_th = sqrt(kT / m)
+        # and the gas warms up during a run, so gamma is scaled by sqrt(T_window / kT).
+        gamma_pred = (good[0]["info"]["gamma"] * mass_ball / (mass_ball + mass_particle)
+                      * np.sqrt(T.mean() / kT))
+
+        table.append({
+            "g": g, "V": float(V.mean()), "V_err": error(V),
+            "F": float(F.mean()), "F_err": error(F), "F_expected": mass_ball * g,
+            "gamma": float(F.mean() / V.mean()),
+            "T_window": float(T.mean()), "gamma_pred": float(gamma_pred),
+            "n_runs": k,
+        })
+
+    fit = None
+    if len(table) >= 2:
+        fit = Fit_gamma([row["V"] for row in table], [row["F"] for row in table])
+
+    print()
+    print(f"Drag sweep: {len(seeds)} seed(s) per g")
+    print("       g        V    V_err        F      M g    F / V   T_window   gamma_pred")
+    for row in table:
+        print(f"  {row['g']:6g}  {row['V']:7.4f}  {row['V_err']:7.4f}  {row['F']:7.4f}"
+              f"  {row['F_expected']:7.4f}  {row['gamma']:7.2f}  {row['T_window']:9.3f}"
+              f"  {row['gamma_pred']:11.2f}")
+    if fit is not None:
+        print(f"gamma measured = slope of F against V = {fit['gamma']:.2f} "
+              f"(intercept {fit['intercept']:.3f});  through the origin: {fit['gamma_origin']:.2f}")
+    return runs, table, fit
+
+
+# ---- Convergence test: is dt small enough? ------------------------------------------
+
+"""
+# Compute_time_step only predicts a safe dt from formulas. This test checks it
+against the simulation itself (the "time-step check" in our validation plan):
+run the same drop at several time steps and see whether the answer changes.
+
+  * Every dt is run with the same seeds, so each seed starts from exactly the same
+    gas and ball at every dt. Each run is compared with the same seed at the
+    smallest dt (the most accurate one, "the reference"). Comparing seed by seed
+    cancels some of the run-to-run noise.
+  * A dt passes if, for both V and F, the difference from the reference is either
+    within the noise (2 standard errors) or too small to matter (under rel_tol,
+    1%). The second part is needed because F is pinned close to M g, so its error
+    bars are tiny and even a 0.1% difference can look "significant".
+    If dt is too big, V and F drift away from the reference as dt grows.
+  * The "bound" columns give the biggest difference the data still allows
+    (|difference| + 2 standard errors, in %): how sharp the test was.
+  * The largest dt that passes is the largest safe time step. If even
+    2 x Compute_time_step's dt passes, Compute_time_step is being cautious.
+
+Use the biggest g of the sweep: the ball is fastest there, so dt matters most.
+The runs at the smallest dt are the slowest (dt / 4 takes 4 times as long).
+"""
+
+def Convergence_test(g=max(G_VALUES), dt_factors=(2.0, 1.0, 0.5, 0.25), seeds=(1, 2, 3, 4, 5),
+                     box=box, folder="results", rel_tol=0.01, **run_options):
+    """Run the same drop at several time steps and check that the results agree.
+
+    g            gravity for the test (default: the biggest g of the sweep)
+    dt_factors   time steps to try, as multiples of Compute_time_step's dt.
+                 The smallest one is the reference.
+    seeds        one run per seed at every dt (more seeds = smaller error bars)
+    box          (x_min, x_max, y_min, y_max)
+    folder       where convergence.csv and convergence.png are saved (None = don't save)
+    rel_tol      a difference smaller than this fraction of the reference (1%) counts
+                 as agreeing even if it is outside the noise
+    run_options  passed on to Run_simulation (t_end, record_dt, check_geometry)
+
+    Returns (table, runs):
+      table  one dictionary per dt: dt, factor, V, V_err, F, F_err, dV, dV_err, dF,
+             dF_err (differences from the reference, seed by seed), z_V, z_F
+             (difference / its error), bound_V_pct, bound_F_pct (biggest difference
+             the data allows, in %), passes, multi_hit_pct, through_per_run,
+             hits_per_time, energy_drift, run_time
+      runs   every Run_simulation result, as runs[factor][k] for seed k
+    """
+    dt_auto, info = Compute_time_step(box, g=g, kT=kT, verbose=False)
+    factors = sorted(dt_factors, reverse=True)           # biggest dt first
+    ref_factor = factors[-1]                             # the smallest dt is the reference
+    run_options.setdefault("verbose", False)
+
+    print(f"Convergence test at g = {g:g}: Compute_time_step's dt = {dt_auto:g}, "
+          f"trying dt = {', '.join(f'{f * dt_auto:g}' for f in factors)}, "
+          f"{len(seeds)} seeds each")
+
+    runs = {}
+    for f in factors:
+        runs[f] = []
+        for seed in seeds:
+            run = Run_simulation(g, seed=seed, box=box, dt=f * dt_auto, **run_options)
+            runs[f].append(run)
+            res = run["result"]
+            print(f"  dt = {f * dt_auto:<8g} seed {seed}: "
+                  + ("no steady window" if res is None else
+                     f"V = {res['V']:.4f}  F = {res['F']:.4f}")
+                  + f"   ({run['run_time']:.0f} s)")
+
+    def values(f, key):
+        return np.array([np.nan if run["result"] is None else run["result"][key]
+                         for run in runs[f]])
+
+    def mean_err(x):
+        x = x[np.isfinite(x)]
+        if x.size == 0:
+            return np.nan, np.nan
+        err = np.std(x, ddof=1) / np.sqrt(x.size) if x.size > 1 else np.nan
+        return float(np.mean(x)), float(err)
+
+    V_ref, F_ref = values(ref_factor, "V"), values(ref_factor, "F")
+    V_ref_mean, F_ref_mean = np.nanmean(V_ref), np.nanmean(F_ref)
+    table = []
+    for f in factors:
+        V, F = values(f, "V"), values(f, "F")
+        V_mean, V_err = mean_err(V)
+        F_mean, F_err = mean_err(F)
+        dV, dV_err = mean_err(V - V_ref)                 # seed by seed
+        dF, dF_err = mean_err(F - F_ref)
+        if f == ref_factor:
+            z_V = z_F = 0.0
+            bound_V = bound_F = 0.0
+        else:
+            z_V = dV / dV_err if dV_err > 0 else np.nan
+            z_F = dF / dF_err if dF_err > 0 else np.nan
+            bound_V = 100 * (abs(dV) + 2 * dV_err) / V_ref_mean
+            bound_F = 100 * (abs(dF) + 2 * dF_err) / F_ref_mean
+        ok_V = abs(z_V) < 2 or abs(dV) < rel_tol * V_ref_mean     # within the noise, or negligible
+        ok_F = abs(z_F) < 2 or abs(dF) < rel_tol * F_ref_mean
+        passes = bool(ok_V and ok_F)
+
+        steps = sum(run["steps"] for run in runs[f])
+        t_total = sum(run["t"] for run in runs[f])
+        table.append({
+            "dt": f * dt_auto, "factor": f,
+            "V": V_mean, "V_err": V_err, "F": F_mean, "F_err": F_err,
+            "dV": dV, "dV_err": dV_err, "dF": dF, "dF_err": dF_err,
+            "z_V": float(z_V), "z_F": float(z_F),
+            "bound_V_pct": float(bound_V), "bound_F_pct": float(bound_F), "passes": passes,
+            "multi_hit_pct": 100 * sum(r["counter"].multi_hit_steps for r in runs[f]) / steps,
+            "through_per_run": sum(r["counter"].through_hits for r in runs[f]) / len(seeds),
+            "hits_per_time": sum(r["counter"].total_ball_hits for r in runs[f]) / t_total,
+            "energy_drift": max(r["energy_drift"] for r in runs[f]),
+            "run_time": sum(r["run_time"] for r in runs[f]) / len(seeds),
+        })
+
+    # Report
+    print()
+    print(f"Convergence test, g = {g:g}, {len(seeds)} seeds per dt "
+          f"(reference: dt = {ref_factor * dt_auto:g})")
+    print("        dt         V   V_err  V - V_ref    z_V  bound          F   F_err  F - F_ref    z_F  bound"
+          "   2+ hits  through/run  energy drift   s/run   result")
+    for row in table:
+        ref = row["factor"] == ref_factor
+        print(f"  {row['dt']:8g}  {row['V']:8.4f}  {row['V_err']:6.4f}"
+              f"  {row['dV']:+9.4f}  {row['z_V']:+5.1f}  {row['bound_V_pct']:4.1f}%"
+              f"  {row['F']:9.4f}  {row['F_err']:6.4f}  {row['dF']:+9.4f}  {row['z_F']:+5.1f}"
+              f"  {row['bound_F_pct']:4.1f}%"
+              f"   {row['multi_hit_pct']:6.2f}%  {row['through_per_run']:11.1f}"
+              f"  {row['energy_drift']:12.1e}  {row['run_time']:6.0f}   "
+              + ("reference" if ref else ("agrees" if row["passes"] else "DIFFERS")))
+
+    # Largest dt that agrees with the reference, along with every smaller dt
+    largest_ok = ref_factor * dt_auto
+    for row in reversed(table):                          # smallest dt first
+        if not row["passes"]:
+            break
+        largest_ok = row["dt"]
+    print(f"\nLargest dt that agrees with the reference: {largest_ok:g}"
+          f"   (Compute_time_step chose {dt_auto:g})")
+    if largest_ok >= max(factors) * dt_auto and max(factors) > 1:
+        print("Even the biggest dt tried agrees: Compute_time_step's dt is on the safe side.")
+    elif largest_ok < dt_auto:
+        print("WARNING: Compute_time_step's dt does NOT agree with the smaller time steps. "
+              "Lower the tolerances in Compute_time_step (or use dt = largest_ok).")
+    print(f"'agrees' = the difference is within the noise (2 standard errors) or under "
+          f"{100 * rel_tol:g}%. The 'bound' columns say how big a difference could still be "
+          f"hiding in the noise. More seeds = a sharper test.")
+
+    if folder is not None:
+        os.makedirs(folder, exist_ok=True)
+        columns = list(table[0].keys())
+        Save_csv(os.path.join(folder, "convergence.csv"), columns,
+                 ([row[c] for c in columns] for row in table))
+
+        # V and F against dt, with the reference marked
+        fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+        dts = np.array([row["dt"] for row in table])
+        for ax, key, label in ((axes[0], "V", "terminal speed V"),
+                               (axes[1], "F", "drag force F")):
+            y = np.array([row[key] for row in table])
+            err = np.array([row[key + "_err"] for row in table])
+            ax.errorbar(dts, y, yerr=err, marker="o", capsize=4, color="#257de0")
+            ax.axhline(table[-1][key], color="#666666", ls="--", lw=1,
+                       label=f"reference (dt = {table[-1]['dt']:g})")
+            ax.axvline(dt_auto, color="#f47230", lw=1.5,
+                       label=f"Compute_time_step's dt = {dt_auto:g}")
+            ax.set_xscale("log")
+            ax.set_xlabel("time step dt")
+            ax.set_ylabel(label)
+            ax.legend(frameon=False, fontsize=8)
+        axes[1].axhline(mass_ball * g, color="#191919", lw=1, ls=":", label=f"M g = {mass_ball * g:g}")
+        axes[1].legend(frameon=False, fontsize=8)
+        fig.suptitle(f"Convergence test, g = {g:g}: mean of {len(seeds)} seeds, "
+                     f"error bars = standard error")
+        fig.tight_layout()
+        fig.savefig(os.path.join(folder, "convergence.png"), dpi=130)
+        plt.close(fig)
+        print(f"Saved {folder}/convergence.csv and {folder}/convergence.png")
+
+    return table, runs
+
+
+# ---- Saving the results -----------------------------------------------------------
+
+def Save_csv(filename, columns, rows):
+    """Write a table to a CSV file: a line of column names, then one line per row."""
+    def text(v):
+        return f"{v:.10g}" if isinstance(v, (float, np.floating)) else str(v)
+    with open(filename, "w") as f:
+        f.write(",".join(columns) + "\n")
+        for row in rows:
+            f.write(",".join(text(v) for v in row) + "\n")
+
+
+def Save_results(runs, table, folder="results"):
+    """Save everything the plots need, so they can be made without running again:
+         folder/run_g<g>_seed<seed>.csv     every record of one run (Recorder.FIELDS)
+         folder/speeds_g<g>_seed<seed>.csv  gas speeds at the start and the end
+         folder/runs.csv                    one line per run: its parameters and result
+         folder/drag_sweep.csv              the sweep table, one line per g
+    """
+    os.makedirs(folder, exist_ok=True)
+    nan = float("nan")
+    for run in runs:
+        name = f"g{run['g']:g}_seed{run['seed']}"
+        d = run["rec"].data
+        Save_csv(os.path.join(folder, f"run_{name}.csv"), Recorder.FIELDS,
+                 zip(*(d[k] for k in Recorder.FIELDS)))
+        speed_start = np.sqrt(np.sum(run["particle_vel_start"] ** 2, axis=1))
+        speed_end = np.sqrt(np.sum(run["particle_vel_end"] ** 2, axis=1))
+        Save_csv(os.path.join(folder, f"speeds_{name}.csv"), ("speed_start", "speed_end"),
+                 zip(speed_start, speed_end))
+
+    columns = ("g", "seed", "N", "m", "M", "r", "R", "x_min", "x_max", "y_min", "y_max",
+               "dt", "steps", "t_final", "reason", "V", "F", "F_expected", "gamma",
+               "T_window", "energy_drift")
+    rows = []
+    for run in runs:
+        res = run["result"] or {}
+        rows.append([run["g"], run["seed"], run["N"], run["m"], run["M"], run["r"], run["R"],
+                     *run["box"], run["dt"], run["steps"], run["t"], run["reason"],
+                     res.get("V", nan), res.get("F", nan), run["M"] * run["g"],
+                     res.get("gamma", nan), run["T_window"], run["energy_drift"]])
+    Save_csv(os.path.join(folder, "runs.csv"), columns, rows)
+
+    columns = ("g", "V", "V_err", "F", "F_err", "F_expected", "gamma",
+               "T_window", "gamma_pred", "n_runs")
+    Save_csv(os.path.join(folder, "drag_sweep.csv"), columns,
+             ([row[c] for c in columns] for row in table))
+
+
+# Plotting (Kaitlyn)
+# Left for the plotting task. Everything to plot comes out of Drag_sweep (see the
+# main block below), or from the CSV files that Save_results writes:
+#   runs[i]["rec"].arrays()   records of run i: t, x, y, vx, vy, ke_gas, ke_ball,
+#                             pe_ball, e_total, temp, rate_x, rate_y (the drag in
+#                             each record), J_x, J_y, ball_hits, wall_hits
+#                             (also in results/run_g<g>_seed<seed>.csv)
+#   runs[i]["result"]         V, F, gamma, F_expected and window of run i
+#   runs[i]["particle_vel_start"], runs[i]["particle_vel_end"]
+#                             gas velocities, for the speed histogram
+#                             (speeds also in results/speeds_g<g>_seed<seed>.csv)
+#   table                     one row per g: g, V, V_err, F, F_err, F_expected,
+#                             gamma, T_window, gamma_pred (results/drag_sweep.csv)
+#   fit                       gamma, intercept, gamma_origin, gamma_each (Fit_gamma)
+
+
+# Run it
+if __name__ == "__main__":
+    QUICK_TEST = False      # True = small box and 3,000 particles: a fast check that it all runs
+    SEEDS = (1, 2, 3)       # one run per seed for each g (the plan suggests 3 to 5 seeds)
+    CONVERGENCE_TEST = False    # True = run the time-step convergence test instead of the sweep
+
+    if QUICK_TEST:
+        N_particles = 3000                    # about the same density in a smaller box
+        run_box = (0.0, 60.0, 0.0, 100.0)
+        check, folder = True, "results_quick_test"    # also check the geometry every step
+    else:
+        run_box = box
+        check, folder = False, "results"
+
+    clock = time.perf_counter()
+    if CONVERGENCE_TEST:
+        # The same drop at 2x, 1x, 1/2 and 1/4 of Compute_time_step's dt, 5 seeds each,
+        # at the biggest g (about 5 minutes for the full-size box)
+        Convergence_test(max(G_VALUES), box=run_box, folder=folder)
+    else:
+        runs, table, fit = Drag_sweep(G_VALUES, seeds=SEEDS, box=run_box, check_geometry=check)
+        Save_results(runs, table, folder)
+        print(f"Saved the results in the '{folder}' folder.")
+    print(f"Total time {time.perf_counter() - clock:.0f} s")
     clock = time.perf_counter()
     runs, table, fit = Drag_sweep(G_VALUES, seeds=SEEDS, box=run_box, check_geometry=check)
     Save_results(runs, table, folder)
