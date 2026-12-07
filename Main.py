@@ -8,11 +8,11 @@ import time
 import os
 
 
-mass_ball = 200     # Mass of the ball (big particle)
-mass_particle = 1       # Mass of small particles
+mass_ball = 2e5     # Mass of the ball (big particle)
+mass_particle = 1e-5       # Mass of small particles
 
-radious_ball = 5       # Radious of the ball
-radious_particles = 0.5     # Radious of the small particles
+radius_ball = 5       # Radius of the ball
+radius_particles = 1e-6     # radius of the small particles
 
 N_particles = 10**4
 
@@ -70,7 +70,7 @@ def Initial_conditions(box, rng, n_particles=None, kT=kT, exact_kT=True):
     if n_particles is None:
         n_particles = N_particles
     m = mass_particle
-    R, r = radious_ball, radious_particles
+    R, r = radius_ball, radius_particles
     contact = R + r                  # centres closer than this = overlapping the ball
     x_min, x_max, y_min, y_max = box
 
@@ -253,8 +253,8 @@ def Update_near_lists(particle_pos, particle_vel, ball_pos, ball_vel, box, count
     if counter.near_ball is not None and counter.near_moved <= counter.near_skin:
         return                                     # the lists are still right
 
-    r = radious_particles
-    contact = radious_ball + radious_particles
+    r = radius_particles
+    contact = radius_ball + radius_particles
     x_min, x_max, y_min, y_max = box
     x = particle_pos[:, 0]
     y = particle_pos[:, 1]
@@ -423,8 +423,8 @@ def Handle_collisions(particle_pos, particle_vel, ball_pos, ball_vel, box, count
     """
     # The masses and radii are read here, from the variables at the top of the file,
     # so a run with a different ball size or mass picks up the new values.
-    m, M, r = mass_particle, mass_ball, radious_particles
-    contact = radious_ball + radious_particles     # centres closer than this = touching
+    m, M, r = mass_particle, mass_ball, radius_particles
+    contact = radius_ball + radius_particles     # centres closer than this = touching
 
     # 0. Make the near lists again if they are out of date
     Update_near_lists(particle_pos, particle_vel, ball_pos, ball_vel, box, counter, dt)
@@ -521,8 +521,8 @@ def Check_geometry(particle_pos, ball_pos, box, tol=1e-9):
     A NaN position counts as outside the box.
     Returns (number inside the ball, number outside the box).
     """
-    r = radious_particles
-    contact = radious_ball + radious_particles
+    r = radius_particles
+    contact = radius_ball + radius_particles
     x_min, x_max, y_min, y_max = box
     x = particle_pos[:, 0]
     y = particle_pos[:, 1]
@@ -573,7 +573,7 @@ def Stop_check(ball_pos, ball_vel, t, box, t_end, floor_gap=None, wall_gap=None,
     Returns (stop, reason): stop is True or False, and reason is "not finite",
     "floor", "side wall", "top wall", "time limit", or "" when the run goes on.
     """
-    R = radious_ball
+    R = radius_ball
     if floor_gap is None:
         floor_gap = 2 * R
     if wall_gap is None:
@@ -626,7 +626,7 @@ def Compute_time_step(box, g=gravity_const, kT=1.0, overlap_frac=0.01,
     Returns (dt, info): info is a dictionary with the numbers behind the choice.
     """
     m, M = mass_particle, mass_ball
-    R, r = radious_ball, radious_particles
+    R, r = radius_ball, radius_particles
     contact = R + r                      # centres closer than this = a hit
     x_min, x_max, y_min, y_max = box
 
@@ -967,7 +967,7 @@ def Run_simulation(g, seed=1, box=box, t_end=5000.0, record_dt=1.0,
 
     run = {
         "g": g, "seed": seed, "N": len(particle_pos),
-        "m": mass_particle, "M": mass_ball, "r": radious_particles, "R": radious_ball,
+        "m": mass_particle, "M": mass_ball, "r": radius_particles, "R": radius_ball,
         "box": tuple(box), "dt": dt,
         "steps": step, "t": t, "reason": reason,
         "rec": rec, "counter": counter, "info": info,
@@ -1405,7 +1405,7 @@ def Run_simulation(g, seed=1, box=box, t_end=5000.0, record_dt=1.0,
 
     run = {
         "g": g, "seed": seed, "N": len(particle_pos),
-        "m": mass_particle, "M": mass_ball, "r": radious_particles, "R": radious_ball,
+        "m": mass_particle, "M": mass_ball, "r": radius_particles, "R": radius_ball,
         "box": tuple(box), "dt": dt,
         "steps": step, "t": t, "reason": reason,
         "rec": rec, "counter": counter, "info": info,
