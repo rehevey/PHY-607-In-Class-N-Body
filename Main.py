@@ -1730,19 +1730,340 @@ def Save_results(runs, table, folder="results"):
 
 
 # Plotting (Kaitlyn)
-# Left for the plotting task. Everything to plot comes out of Drag_sweep (see the
-# main block below), or from the CSV files that Save_results writes:
-#   runs[i]["rec"].arrays()   records of run i: t, x, y, vx, vy, ke_gas, ke_ball,
-#                             pe_ball, e_total, temp, rate_x, rate_y (the drag in
-#                             each record), J_x, J_y, ball_hits, wall_hits
-#                             (also in results/run_g<g>_seed<seed>.csv)
-#   runs[i]["result"]         V, F, gamma, F_expected and window of run i
-#   runs[i]["particle_vel_start"], runs[i]["particle_vel_end"]
-#                             gas velocities, for the speed histogram
-#                             (speeds also in results/speeds_g<g>_seed<seed>.csv)
-#   table                     one row per g: g, V, V_err, F, F_err, F_expected,
-#                             gamma, T_window, gamma_pred (results/drag_sweep.csv)
-#   fit                       gamma, intercept, gamma_origin, gamma_each (Fit_gamma)
+G_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17")
+TEXT = "#191919"
+TEXT_2 = "#666666"
+GRID = "#e5e5e5"
+
+
+def _color_for_g(g, g_values):
+    """The same g always gets the same colour, in every figure."""
+    g_sorted = sorted(set(g_values))
+    return G_COLORS[g_sorted.index(g) % len(G_COLORS)]
+
+
+def _style(ax, xlabel, ylabel, title=None):
+    """Quiet axes: light grid, grey spines and ticks, no top or right spine."""
+    ax.set_xlabel(xlabel, color=TEXT)
+    ax.set_ylabel(ylabel, color=TEXT)
+    if title:
+        ax.set_title(title, color=TEXT, fontsize=11, loc="left")
+    ax.grid(True, color=GRID, lw=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color("#bbbbbb")
+    ax.tick_params(colors=TEXT_2, labelsize=9)
+
+
+def _records(run):
+    """The records of one run as arrays (from the Recorder, or loaded from CSV)."""
+    return run["rec"].arrays() if "rec" in run else run["records"]
+
+
+def _relax_time(run):
+    """tau = M / gamma, the time the ball takes to reach its terminal speed."""
+    if "info" in run:
+        return run["info"]["relax_time"]
+    return Compute_time_step(run["box"], g=run["g"], kT=kT, verbose=False)[1][
+        "relax_time"
+    ]
+
+
+def _speeds(run, which):
+    """Gas speeds at the "start" or the "end" of a run."""
+    key = "speed_" + which
+    if key in run:
+        return run[key]
+    v = run["particle_vel_" + which]
+    return np.sqrt(np.sum(v * v, axis=1))
+
+
+def _moving_average(x, n):
+    """Average of each n neighbouring records (centred). Shorter at the ends."""
+    n = max(1, min(int(n), len(x)))
+    kernel = np.ones(n)
+    total = np.convolve(x, kernel, mode="same")
+    count = np.convolve(np.ones_like(x), kernel, mode="same")
+    return total / count
+
+
+def _one_run_per_g(runs, seed=None):
+    """One run for each g: the given seed, or the first seed run for that g."""
+    chosen = {}
+    for run in runs:
+        if seed is not None and run["seed"] != seed:
+            continue
+        chosen.setdefault(run["g"], run)
+    return [chosen[g] for g in sorted(chosen)]
+
+
+def Plot_speed_vs_time(runs, table, ax=None, seed=None, smooth=10):
+    """Downward speed of the ball, -vy, against time, one line per g.
+
+    The thin faint line is every record; the solid line is a moving average over
+    `smooth` records. The dashed line is the terminal speed V measured from the
+    steady window, and the dotted line marks where that window starts (3 tau).
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7, 4.5))
+    gs = [run["g"] for run in runs]
+    V_of_g = {row["g"]: row["V"] for row in table}
+    for run in _one_run_per_g(runs, seed):
+        d = _records(run)
+        c = _color_for_g(run["g"], gs)
+        speed = -d["vy"]
+        ax.plot(d["t"], speed, color=c, lw=0.6, alpha=0.3)
+        ax.plot(d["t"], _moving_average(speed, smooth), color=c, lw=2,
+                label=f"g = {run['g']:g}")
+        if run["g"] in V_of_g:
+            ax.axhline(V_of_g[run["g"]], color=c, ls="--", lw=1)
+        ax.axvline(3 * _relax_time(run), color=c, ls=":", lw=1)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    _style(ax, "time t", "downward speed of the ball,  -v_y",
+           "Projectile speed vs time")
+    ax.legend(frameon=False, fontsize=9, title="dashed = measured V,  dotted = 3 tau",
+              title_fontsize=8)
+    return ax
+
+
+def Plot_drag_vs_time(runs, ax=None, seed=None, smooth=50):
+    """Drag force on the ball (upward impulse from the gas per unit time) vs time.
+
+    rate_y is the impulse in each record divided by the record time. It is very
+    noisy (a handful of hits per record), so the solid line is a moving average
+    over `smooth` records and the raw records are drawn faintly. In the steady
+    fall the drag should level off at M g (dashed).
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7, 4.5))
+    gs = [run["g"] for run in runs]
+    for run in _one_run_per_g(runs, seed):
+        d = _records(run)
+        c = _color_for_g(run["g"], gs)
+        t, F = d["t"][1:], d["rate_y"][1:]  # the t = 0 record has no time behind it
+        ax.plot(t, F, color=c, lw=0.4, alpha=0.08)
+        ax.plot(t, _moving_average(F, smooth), color=c, lw=2,
+                label=f"g = {run['g']:g}")
+        ax.axhline(run["M"] * run["g"], color=c, ls="--", lw=1)
+    ax.axhline(0, color="#bbbbbb", lw=0.8)
+    # The raw records swing far above and below M g; zoom in on the averages.
+    Mg_max = max(run["M"] * run["g"] for run in runs)
+    ax.set_ylim(-0.3 * Mg_max, 1.6 * Mg_max)
+    _style(ax, "time t", "drag force F (upward)", "Drag vs time")
+    ax.legend(frameon=False, fontsize=9,
+              title=f"solid = {smooth}-record average,  dashed = M g", title_fontsize=8)
+    return ax
+
+
+def Plot_drag_vs_speed(runs, table, fit, ax=None):
+    """Drag force F against terminal speed V, one point per g (mean over seeds).
+
+    Error bars are the standard error over the seeds; small open circles are the
+    single runs. Lines: the free straight-line fit, the fit through the origin
+    (gamma measured) and the plan's prediction gamma_pred.
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(6.5, 4.8))
+    gs = [run["g"] for run in runs]
+
+    for run in runs:
+        res = run.get("result")
+        if res:
+            ax.plot(res["V"], res["F"], "o", ms=5, mfc="none", alpha=0.5,
+                    color=_color_for_g(run["g"], gs))
+
+    for row in table:
+        c = _color_for_g(row["g"], gs)
+        xerr = row["V_err"] if np.isfinite(row["V_err"]) else None
+        yerr = row["F_err"] if np.isfinite(row["F_err"]) else None
+        ax.errorbar(row["V"], row["F"], xerr=xerr, yerr=yerr, fmt="o", ms=8,
+                    color=c, mec="white", mew=1.5, capsize=3, zorder=3,
+                    label=f"g = {row['g']:g}")
+
+    V_max = 1.15 * max(row["V"] for row in table)
+    v = np.linspace(0, V_max, 50)
+    if fit is not None:
+        ax.plot(v, fit["gamma"] * v + fit["intercept"], color=TEXT, lw=1.5,
+                label=f"fit: slope {fit['gamma']:.2f}, intercept {fit['intercept']:.3f}")
+        ax.plot(v, fit["gamma_origin"] * v, color=TEXT_2, lw=1.2, ls="--",
+                label=f"through 0: gamma = {fit['gamma_origin']:.2f}")
+    gamma_pred = np.mean([row["gamma_pred"] for row in table])
+    ax.plot(v, gamma_pred * v, color=TEXT_2, lw=1.2, ls=":",
+            label=f"predicted: gamma = {gamma_pred:.2f}")
+    ax.set_xlim(0, V_max)
+    ax.set_ylim(0, None)
+    _style(ax, "terminal speed V", "drag force F", "Drag vs speed")
+    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    return ax
+
+
+def Plot_energy(runs, seed=None):
+    """Energy bookkeeping, one panel per g.
+
+    KE_gas (about 10,000) is far bigger than the other terms, so each one is
+    drawn as its change since t = 0. The ball loses PE, the gas gains about the
+    same KE, the ball's KE stays tiny, and the total stays flat at 0.
+    """
+    chosen = _one_run_per_g(runs, seed)
+    ncol = 2 if len(chosen) > 1 else 1
+    nrow = int(np.ceil(len(chosen) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(5.5 * ncol, 3.8 * nrow),
+                             squeeze=False)
+    parts = (
+        ("ke_gas", "gas KE", "#257de0", "-"),
+        ("ke_ball", "projectile KE", "#00b894", "-"),
+        ("pe_ball", "projectile PE", "#f47230", "-"),
+        ("e_total", "total", TEXT, "--"),
+    )
+    for ax, run in zip(axes.flat, chosen):
+        d = _records(run)
+        for key, label, c, ls in parts:
+            ax.plot(d["t"], d[key] - d[key][0], color=c, lw=2, ls=ls, label=label)
+        drift = run.get("energy_drift")  # from the full-precision run
+        if drift is None or not np.isfinite(drift):
+            drift = np.max(np.abs(d["e_total"] - d["e_total"][0])) / abs(d["e_total"][0])
+        _style(ax, "time t", "change since t = 0",
+               f"g = {run['g']:g}   (total drift {drift:.1e})")
+    for ax in list(axes.flat)[len(chosen):]:
+        ax.axis("off")
+    handles, labels = axes.flat[0].get_legend_handles_labels()
+    fig.suptitle("Energy:", color=TEXT)
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    fig.legend(handles, labels, loc="upper center", ncol=4, frameon=False,
+               fontsize=9, bbox_to_anchor=(0.5, 0.955))
+    return fig
+
+
+def Plot_temperature(runs, ax=None, seed=None):
+    """Gas temperature (KE_gas / N) against time, one line per g.
+
+    The PE the ball loses heats the gas, so T should rise slowly above kT = 1. The
+    tick of each colour is the temperature energy conservation predicts at the
+    end of that run: (PE lost - KE the ball gained) / N.
+    """
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7, 4.5))
+    gs = [run["g"] for run in runs]
+    for run in _one_run_per_g(runs, seed):
+        d = _records(run)
+        c = _color_for_g(run["g"], gs)
+        N = run["N"]
+        ax.plot(d["t"], d["temp"], color=c, lw=2, label=f"g = {run['g']:g}")
+        T_end = d["temp"][0] + (d["pe_ball"][0] - d["pe_ball"][-1]
+                                - (d["ke_ball"][-1] - d["ke_ball"][0])) / N
+        ax.plot(d["t"][-1], T_end, marker="_", ms=14, mew=2, color=c)
+    ax.axhline(kT, color=TEXT_2, ls="--", lw=1, label=f"kT = {kT:g} (start)")
+    _style(ax, "time t", "gas temperature  KE_gas / N", "Gas temperature vs time")
+    ax.legend(frameon=False, fontsize=9,
+              title="tick at the end = rise from the PE the ball lost", title_fontsize=8)
+    return ax
+
+
+def Plot_speed_histogram(runs, seed=None, g=None, bins=60):
+    """Histogram of gas speeds at the start and at the end of one run.
+
+    In 2D the Maxwell-Boltzmann speed distribution (m = 1) is
+        f(v) = (v / kT) exp(-v^2 / (2 kT)),
+    which at kT = 1 is v exp(-v^2 / 2) (solid). The end panel also shows f(v) at
+    the gas temperature reached by the end of the run (dashed), since the gas warms.
+    Default run: the biggest g (the most heating), first seed.
+    """
+    if g is None:
+        g = max(run["g"] for run in runs)
+    run = next(r for r in runs if r["g"] == g and (seed is None or r["seed"] == seed))
+    d = _records(run)
+    T_end = d["temp"][-1]
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    for ax, which, label in ((axes[0], "start", "t = 0"),
+                             (axes[1], "end", f"end, t = {d['t'][-1]:.0f}")):
+        s = _speeds(run, which)
+        v = np.linspace(0, max(5.0, s.max()), 400)
+        ax.hist(s, bins=bins, range=(0, v[-1]), density=True, color="#257de0",
+                alpha=0.55, edgecolor="white", linewidth=0.5,
+                label=f"simulation ({s.size:,} particles)")
+        ax.plot(v, v * np.exp(-v**2 / 2), color=TEXT, lw=2,
+                label="v exp(-v²/2)   (kT = 1)")
+        if which == "end":
+            ax.plot(v, v / T_end * np.exp(-v**2 / (2 * T_end)), color="#f47230",
+                    lw=2, ls="--", label=f"at the end temperature T = {T_end:.3f}")
+        _style(ax, "speed v", "probability density" if which == "start" else "",
+               f"Gas speeds, {label}")
+        ax.legend(frameon=False, fontsize=8)
+    fig.suptitle(f"Speed histogram, g = {g:g}, seed {run['seed']}", color=TEXT)
+    fig.tight_layout()
+    return fig
+
+
+def Plot_results(runs, table, fit, folder="results", show=False):
+    """Make all six figures and save them as PNG files in folder."""
+    os.makedirs(folder, exist_ok=True)
+    figures = {}
+
+    ax = Plot_speed_vs_time(runs, table)
+    figures["plot_speed_vs_time.png"] = ax.figure
+    ax = Plot_drag_vs_time(runs)
+    figures["plot_drag_vs_time.png"] = ax.figure
+    ax = Plot_drag_vs_speed(runs, table, fit)
+    figures["plot_drag_vs_speed.png"] = ax.figure
+    figures["plot_energy.png"] = Plot_energy(runs)
+    ax = Plot_temperature(runs)
+    figures["plot_temperature.png"] = ax.figure
+    figures["plot_speed_histogram.png"] = Plot_speed_histogram(runs)
+
+    for name, fig in figures.items():
+        fig.savefig(os.path.join(folder, name), dpi=140, bbox_inches="tight")
+    print(f"Saved {len(figures)} plots in the '{folder}' folder.")
+    if show:
+        plt.show()
+    for fig in figures.values():
+        plt.close(fig)
+
+
+def Load_results(folder="results"):
+    """Read back what Save_results wrote, so Plot_results can run without a new sweep.
+
+    Returns (runs, table, fit) in the same shape the plotting functions expect.
+    """
+    import csv
+
+    def read(name):
+        with open(os.path.join(folder, name)) as f:
+            return list(csv.DictReader(f))
+
+    def num(x):
+        try:
+            return float(x)
+        except ValueError:
+            return x
+
+    runs = []
+    for row in read("runs.csv"):
+        row = {k: num(v) for k, v in row.items()}
+        name = f"g{row['g']:g}_seed{int(row['seed'])}"
+        records = np.genfromtxt(os.path.join(folder, f"run_{name}.csv"),
+                                delimiter=",", names=True)
+        speeds = np.genfromtxt(os.path.join(folder, f"speeds_{name}.csv"),
+                               delimiter=",", names=True)
+        result = None
+        if np.isfinite(row["V"]):
+            result = {"V": row["V"], "F": row["F"], "gamma": row["gamma"],
+                      "F_expected": row["F_expected"]}
+        runs.append({
+            "g": row["g"], "seed": int(row["seed"]), "N": int(row["N"]),
+            "M": row["M"], "box": (row["x_min"], row["x_max"], row["y_min"], row["y_max"]),
+            "result": result, "energy_drift": row["energy_drift"],
+            "records": {k: records[k] for k in records.dtype.names},
+            "speed_start": speeds["speed_start"], "speed_end": speeds["speed_end"],
+        })
+
+    table = [{k: num(v) for k, v in row.items()} for row in read("drag_sweep.csv")]
+    fit = None
+    if len(table) >= 2:
+        fit = Fit_gamma([row["V"] for row in table], [row["F"] for row in table])
+    return runs, table, fit
 
 
 # Run it
