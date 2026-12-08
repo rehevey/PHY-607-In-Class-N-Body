@@ -8,11 +8,11 @@ import time
 import os
 
 
-mass_ball = 200     # Mass of the ball (big particle)
-mass_particle = 1e-5       # Mass of small particles
+mass_ball = 2e4     # Mass of the ball (big particle)
+mass_particle = 1       # Mass of small particles
 
 radius_ball = 5       # radius of the ball
-radius_particles = 5e-6     # radius of the small particles
+radius_particles = 0.5     # radius of the small particles
 
 N_particles = 10**4
 
